@@ -9,6 +9,10 @@ Default sizes for ``input_dim=2048, latent_dim=24, labels=3`` (float32):
   * ``LinearMatrices`` (``layers=4``):         2,304 params (0.01 MB; 576/layer)
   * ``NarrowDecoder``  (``n=128``):            710,656 params (2.71 MB)
   * ``irmae``          (narrow + 4 linear):    1,421,592 params (5.42 MB)
+  * ``WideEncoder``    (fixed widths):         4,859,672 params (18.54 MB)
+  * ``WLM``            (``layers=4``):         2,304 params (0.01 MB; 576/layer)
+  * ``WideDecoder``    (fixed widths):         4,861,696 params (18.55 MB)
+  * ``wirmae``         (wide + 4 linear):      9,723,672 params (37.09 MB)
 """
 
 import torch.nn as nn
@@ -186,6 +190,117 @@ class irmae(nn.Module):
     Size: ``params(encoder) + params(linear_matrices) + params(decoder)``.
     With ``NarrowEncoder(2048, 24, n=128)``, ``LinearMatrices(24, layers=4)``,
     and ``NarrowDecoder(2048, 24, n=128)``: 1,421,592 params (5.42 MB in fp32).
+    """
+
+    def __init__(self, encoder, linear_matrices, decoder):
+        super().__init__()
+        self.e = encoder
+        self.lm = linear_matrices
+        self.d = decoder
+
+    def forward(self, x):
+        return self.d(self.lm(self.e(x))) 
+
+
+
+
+
+
+class WideEncoder(nn.Module):
+    """Wide MLP encoder: ``(B, input_dim) -> (B, latent_dim)``.
+
+    Hidden widths: ``1024 -> 1024 -> 1024 -> 512 -> 256 -> latent_dim`` (GELU activations).
+    Size: ``1024*input_dim + 257*latent_dim + 2,756,352`` params.
+    For ``input_dim=2048, latent_dim=24``: 4,859,672 params (18.54 MB in fp32).
+    """
+
+    def __init__(self, input_dim, latent_dim, n=128):
+        super().__init__()
+        self.input_l = nn.Linear(input_dim, 1024)
+        self.h1 = nn.Linear(1024, 1024)
+        self.h2 = nn.Linear(1024, 1024)
+        self.h3 = nn.Linear(1024, 512)
+        self.h4 = nn.Linear(512, 256)
+        self.zE = nn.Linear(256, latent_dim)
+        self.act = nn.GELU()
+        self._init_weights()
+
+    def _init_weights(self):
+        for layer in (self.input_l, self.h1, self.h2, self.h3, self.h4):
+            nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
+            nn.init.zeros_(layer.bias)
+        nn.init.xavier_normal_(self.zE.weight)
+        nn.init.zeros_(self.zE.bias)
+
+    def forward(self, x):
+        x = self.act(self.input_l(x))
+        x = self.act(self.h1(x))
+        x = self.act(self.h2(x))
+        x = self.act(self.h3(x))
+        x = self.act(self.h4(x))
+        return self.zE(x)
+
+
+class WLM(nn.Module):
+    """Stack of ``layers`` bias-free linear latent transforms for wide IRMAE: ``(B, latent_dim) -> (B, latent_dim)``.
+
+    Size: ``layers * latent_dim^2`` params (PyTorch default init per IRMAE paper).
+    For ``latent_dim=24``: 576 params/layer (``layers=4``: 2,304 params, 0.01 MB in fp32).
+    """
+
+    def __init__(self, latent_dim, layers):
+        super().__init__()
+        self.layers = nn.ModuleList(
+            [nn.Linear(latent_dim, latent_dim, bias=False) for _ in range(layers)]
+        )
+
+    def forward(self, x):
+        for layer in self.layers:
+            x = layer(x)
+        return x
+
+
+class WideDecoder(nn.Module):
+    """Wide MLP decoder: ``(B, latent_dim) -> (B, input_dim)``.
+
+    Hidden widths: ``256 -> 512 -> 1024 -> 1024 -> 1024 -> input_dim`` (GELU activations).
+    Size: ``1025*input_dim + 256*latent_dim + 2,756,352`` params.
+    For ``input_dim=2048, latent_dim=24``: 4,861,696 params (18.55 MB in fp32).
+    """
+
+    def __init__(self, input_dim, latent_dim, n=128):
+        super().__init__()
+        self.zD = nn.Linear(latent_dim, 256)
+        self.h1 = nn.Linear(256, 512)
+        self.h2 = nn.Linear(512, 1024)
+        self.h3 = nn.Linear(1024, 1024)
+        self.h4 = nn.Linear(1024, 1024)
+        self.output_l = nn.Linear(1024, input_dim)
+        self.act = nn.GELU()
+        self._init_weights()
+
+    def _init_weights(self):
+        for layer in (self.zD, self.h1, self.h2, self.h3, self.h4):
+            nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
+            nn.init.zeros_(layer.bias)
+        nn.init.xavier_normal_(self.output_l.weight)
+        nn.init.zeros_(self.output_l.bias)
+
+    def forward(self, z):
+        z = self.act(self.zD(z))
+        z = self.act(self.h1(z))
+        z = self.act(self.h2(z))
+        z = self.act(self.h3(z))
+        z = self.act(self.h4(z))
+        return self.output_l(z)
+
+
+class wirmae(nn.Module):
+    """Wide Implicit Rank-Minimizing Autoencoder (IRMAE): ``encoder -> linear_matrices -> decoder``.
+
+    Size: ``params(encoder) + params(linear_matrices) + params(decoder)``.
+    With ``WideEncoder(2048, 24)``, ``WLM(24, layers=4)``,
+    and ``WideDecoder(2048, 24)``: 9,723,672 params (37.09 MB in fp32).
     """
 
     def __init__(self, encoder, linear_matrices, decoder):
