@@ -13,7 +13,10 @@ Default sizes for ``input_dim=2048, latent_dim=24, labels=3`` (float32):
   * ``WLM``            (``layers=4``):         2,304 params (0.01 MB; 576/layer)
   * ``WideDecoder``    (fixed widths):         4,861,696 params (18.55 MB)
   * ``wirmae``         (wide + 4 linear):      9,723,672 params (37.09 MB)
+  * ``ResMapper``      (``width=384, L=4``):   643,712 params (amp ``z=128``) / 606,752 params (phase ``z=32``)
 """
+
+import math
 
 import torch.nn as nn
 
@@ -199,11 +202,7 @@ class irmae(nn.Module):
         self.d = decoder
 
     def forward(self, x):
-        return self.d(self.lm(self.e(x))) 
-
-
-
-
+        return self.d(self.lm(self.e(x)))
 
 
 class WideEncoder(nn.Module):
@@ -310,4 +309,70 @@ class wirmae(nn.Module):
         self.d = decoder
 
     def forward(self, x):
-        return self.d(self.lm(self.e(x))) 
+        return self.d(self.lm(self.e(x)))
+
+
+class ResMapper(nn.Module):
+    """Residual MLP parameter-to-latent mapper: ``(B, labels) -> (B, latent_dim)``.
+
+    Architecture: ``labels -> width`` linear lift, ``num_layers`` pre-activation
+    residual ``width -> width`` layers (``h = h + fc_i(GELU(h))``), then
+    ``GELU -> width -> latent_dim``.
+    Default (``labels=7, width=384, num_layers=4``):
+      * ``latent_dim=128`` (amplitude): 643,712 params (2.46 MB fp32 / 4.91 MB fp64).
+      * ``latent_dim=32``  (phase):     606,752 params (2.31 MB fp32 / 4.63 MB fp64).
+    """
+
+    def __init__(self, labels=7, latent_dim=128, width=384, num_layers=4):
+        super().__init__()
+        self.labels = labels
+        self.latent_dim = latent_dim
+        self.width = width
+        self.num_layers = num_layers
+
+        self.in_proj = nn.Linear(labels, width)
+        self.res_layers = nn.ModuleList(
+            [nn.Linear(width, width) for _ in range(num_layers)]
+        )
+        self.out_proj = nn.Linear(width, latent_dim)
+        self.act = nn.GELU()
+        self._init_weights()
+
+    def _init_weights(self):
+        nn.init.kaiming_normal_(self.in_proj.weight, nonlinearity="relu")
+        nn.init.zeros_(self.in_proj.bias)
+        scale = 1.0 / math.sqrt(max(self.num_layers, 1))
+        for layer in self.res_layers:
+            nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
+            layer.weight.data.mul_(scale)
+            nn.init.zeros_(layer.bias)
+        nn.init.xavier_normal_(self.out_proj.weight)
+        nn.init.zeros_(self.out_proj.bias)
+
+    def forward(self, x):
+        h = self.in_proj(x)
+        for layer in self.res_layers:
+            h = h + layer(self.act(h))
+        return self.out_proj(self.act(h))
+
+
+class ResFull(nn.Module):
+    """Residual parameter mapper + decoder (no latent matrices): ``(B, labels) -> (B, input_dim)``."""
+
+    def __init__(self, decoder, labels=7, latent_dim=128, width=384, num_layers=4, trainable_decoder=False):
+        super().__init__()
+        self.mapper = ResMapper(
+            labels=labels,
+            latent_dim=latent_dim,
+            width=width,
+            num_layers=num_layers,
+        )
+        self.decoder = decoder
+        self.set_decoder_trainable(trainable_decoder)
+
+    def set_decoder_trainable(self, trainable: bool):
+        for p in self.decoder.parameters():
+            p.requires_grad = trainable
+
+    def forward(self, x):
+        return self.decoder(self.mapper(x))
