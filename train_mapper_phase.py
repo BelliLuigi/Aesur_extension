@@ -67,6 +67,7 @@ def parse_args():
     p = argparse.ArgumentParser(
         description="Stage 2 Phase ResMapper (7->384x4->z, no latent matrices, SOAP, f64)"
     )
+    p.add_argument("--title", type=str, default=None, help="Run prefix for checkpoints and plots")
     p.add_argument("--stage1_ckpt", type=str, required=True, help="Path to Stage 1 phase AE checkpoint (.pt)")
     p.add_argument(
         "--ae_type",
@@ -75,7 +76,7 @@ def parse_args():
         choices=["wirmae", "irmae", "irmae_l1"],
         help="Stage 1 AE type: 'wirmae' (wide), 'irmae' (narrow + LM), or 'irmae_l1' (narrow l=0 + L1)",
     )
-    p.add_argument("--title", type=str, default=None, help="Run prefix for checkpoints and plots")
+    
     p.add_argument("--dataset", type=str, default=None, help="Dataset HDF5 (default: from Stage 1 ckpt)")
     p.add_argument("--norm_path", type=str, default=None, help="Phase norm .npz path (default: from Stage 1 ckpt)")
     p.add_argument("--max_samples", type=int, default=None, help="Optional cap on loaded samples")
