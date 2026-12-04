@@ -3,27 +3,60 @@
 Build an HDF5 dataset of clean, frame-aligned BBH (2,2) waveforms from the SXS catalog,
 matched to the NRSur7dq4v2 (f_low=0, t_ref=-4300 M) reference epoch and frame convention.
 
-Key preprocessing steps:
-  1. Junk-radiation filter: requires relaxation_time <= t_peak + t_ref (default t_ref = -4300 M),
-     ensuring both the reference epoch and the full waveform window [-3996, +98] M are junk-free.
-  2. Frame alignment at t_ref = t_peak - 4300 M:
-     - Computes the post-relaxation coprecessing frame rotor R_copr(t_ref).
-     - Flips R_copr by 180 deg about x if R_copr(t_ref) * z * R_copr(t_ref)^* opposes omega(t_ref),
-       guaranteeing +z' aligns with +L_hat(t_ref).
-     - Applies a z'-rotation gamma so arg(h_22^{SXS,rot}(t_ref)) = pi (which corresponds to
-       orbphase = 0 in SXS's quadrupole sign convention, and arg(-h_22) = 0.0 in NRSur7dq4v2's
-       sign convention; note aligning raw arg(h_22^{SXS}) = 0 would mis-rotate spins by 90 deg!).
-     - Resolves the m=2 pi-ambiguity (gamma vs gamma + pi) using the horizon separation vector
-       (x_1 - x_2) at t_ref so BH1 (heavier) lies along +x' (B -> A along +x').
-  3. Consistent rotation of modes and spins:
-     - Rotates all waveform modes by the constant rotor R_ref via Wigner D-matrices before
-       extracting -(2,2) on t_peak + np.arange(-3996, 100, 2.0) (overall minus sign matches
-       NRSur7dq4v2's polarization sign so arg(wf_22(t_ref)) = 0.0).
-     - Extracts horizon Christodoulou masses and dimensionless inertial spins chiA, chiB at t_ref
-       (ordering m1 >= m2) and rotates both spin vectors by R_ref.conj() into the exact same frame.
+================================================================================
+WHY THIS EXISTS: SXS vs NRSur7dq4v2 CONVENTIONS (BEFORE vs FIXED)
+================================================================================
+The mappers were trained on NRSur7dq4v2 waveforms generated with f_low=0. When
+evaluated on the old SXS dataset, aligned-spin waveforms worked (~3e-4), while
+precessing waveforms failed (~0.20 median mismatch) — and NRSur7dq4v2 itself
+scored the exact same ~0.12–0.20 mismatch on that old dataset. Four mismatches
+between raw SXS and NRSur7dq4v2 caused this:
+
+1. REFERENCE EPOCH (t_ref):
+   - NRSur7dq4v2 (f_low=0): defines [q, chi1, chi2] at a fixed epoch
+     t_ref = t_peak - 4300 M.
+   - Before: used SXS metadata `reference_dimensionless_spin1/2`, which are
+     recorded at each simulation's arbitrary `reference_time` (median -3779 M,
+     10–90% range [-8822, -3424] M). Precessing spins precess heavily between
+     those two times (~0.63 median vector error).
+   - Fixed: extracts Christodoulou masses and horizon spins chi_inertial(t_ref)
+     from `sim.horizons` at the exact epoch t_ref = t_peak - 4300 M (and orders
+     BH1 as heavier: m1 >= m2, q = m1/m2 >= 1).
+
+2. 3D COORDINATE FRAME & MODE MIXING:
+   - NRSur7dq4v2: defines spins and waveform modes in the co-orbital frame at
+     t_ref: +z along orbital angular momentum L_hat(t_ref), +x along the
+     separation vector from BH2 to BH1 (x1 - x2), and orbphase(t_ref) = 0.
+   - Before: took unrotated SXS inertial-frame spins and unrotated `h[:, (2,2)]`.
+     When L_hat is tilted away from +z, the true (2,2) radiation leaks into
+     (2,+-1), (2,0), (2,-2) and spin components are in the wrong axes.
+   - Fixed: builds the constant frame-alignment rotor R_ref at t_ref from the
+     post-relaxation coprecessing frame, aligns +z' with +omega(t_ref), aligns
+     +x' with (x1 - x2), rotates ALL (l, m) waveform modes via Wigner D-matrices
+     before extracting (2,2), and rotates both spin vectors by R_ref.conj().
+
+3. POLARIZATION SIGN & THE 90-DEGREE / 180-DEGREE AMBIGUITIES:
+   - NRSur7dq4v2 vs SXS sign: NRSur7dq4v2's (2,2) mode has the OPPOSITE overall
+     sign to SXS `Strain_N2` (h_NRSur = -h_SXS), so at orbphase=0:
+       arg(h_22^{NRSur}(t_ref)) = 0   <==>   arg(h_22^{SXS}(t_ref)) = pi.
+     Rotating SXS so raw arg(h_22^{SXS}(t_ref)) = 0 instead of pi leaves +x'
+     pointing along +-y' (a 90-deg spin rotation), causing ~4e-3 residual error.
+   - m=2 pi-ambiguity: rotating by gamma or gamma + pi around z' leaves
+     h_22 (m=2) unchanged, but flips (chi_x, chi_y) -> (-chi_x, -chi_y).
+   - Fixed: rotates around z' so arg(h_22^{SXS,rot}(t_ref)) = pi, breaks the
+     gamma vs gamma+pi ambiguity by requiring (x1 - x2)_rot[0] > 0 (+x'),
+     and stores `-h_22^{SXS,rot}` so arg(wf_22(t_ref)) = 0.0 matches NRSur7dq4v2.
+
+4. JUNK RADIATION:
+   - Before: only checked `h.t[0] <= t_peak - 3996 M`, ignoring `relaxation_time`.
+     61% (1,155 / 1,889) of waveforms started inside initial junk radiation.
+   - Fixed: requires `relaxation_time <= t_peak + t_ref` (-4300 M), keeping only
+     simulations whose startup junk has radiated away before both t_ref and
+     the [-3996, +98] M waveform window (~635 simulations).
+================================================================================
 
 Output HDF5 schema (compatible with NRSur7dq4v2 training/eval/finetuning scripts):
-  - Waveforms:      (N, 2048) complex128, frame-aligned (2,2) mode on times = np.arange(-3996, 100, 2.0)
+  - Waveforms:      (N, 2048) complex128, frame-aligned -(2,2) mode on [-3996, 98] M
   - Parameters:     (N, 7)    float32,    [q, chi1_x, chi1_y, chi1_z, chi2_x, chi2_y, chi2_z] at t_ref
   - Names:          (N,)      UTF-8 str,  SXS simulation IDs (e.g. "SXS:BBH:1129")
   - Eccentricity:   (N,)      float32,    reference_eccentricity
@@ -136,7 +169,11 @@ def interp_vec3(times: np.ndarray, vecs: np.ndarray, t_query: float) -> np.ndarr
 
 
 def interp_quat(times: np.ndarray, quats: quaternionic.QuaternionicArray, t_query: float) -> quaternionic.QuaternionicArray:
-    """Sign-continuous normalized linear interpolation of a unit quaternion time series at t_query."""
+    """Sign-continuous normalized linear interpolation (NLERP) of a unit quaternion time series at t_query.
+
+    Quaternions q and -q represent the same 3D rotation; flipping q1 when dot(q0, q1) < 0
+    ensures we interpolate along the shortest arc rather than passing near zero.
+    """
     t_arr = np.asarray(times, dtype=np.float64)
     q_arr = np.asarray(quats, dtype=np.float64)
     idx = int(np.searchsorted(t_arr, t_query))
@@ -157,6 +194,7 @@ def interp_quat(times: np.ndarray, quats: quaternionic.QuaternionicArray, t_quer
 
 
 def filter_catalog(args):
+    """Filter the SXS catalog dataframe to NRSur7dq4v2-domain BBH candidates."""
     df = sxs.load("dataframe", download=not args.offline)
     df_bbh = df.BBH.IMR.undeprecated
 
@@ -170,7 +208,7 @@ def filter_catalog(args):
 
     # Safe catalog-level pre-filter: t_peak is typically ~10-30 M after common_horizon_time,
     # so keeping (common_horizon_time + 100 M) - relaxation_time >= |t_ref| avoids downloading
-    # ~1,300 simulations that cannot possibly be relaxed by t_peak + t_ref.
+    # ~1,300 simulations that cannot possibly be relaxed by t_peak + t_ref. Exact check runs below.
     min_span = max(abs(args.t_ref), abs(float(TIMES[0]))) - 100.0
     span_ok = np.isfinite(t_relax) & (
         (~np.isfinite(t_common)) | ((t_common - t_relax) >= min_span)
@@ -205,15 +243,19 @@ def filter_catalog(args):
 
 
 def extract_waveform_and_params(sxs_id: str, row, args):
+    """Load one SXS simulation, align it to NRSur7dq4v2's frame at t_ref, and return (wf_22, params, ...)."""
     sim = sxs.load(sxs_id, download=not args.offline)
     h = sim.h
 
+    # Peak waveform norm defines t = 0 in both SXS and NRSur7dq4v2.
     t_peak = float(h.max_norm_time())
-    t_ref = t_peak + float(args.t_ref)
-    t_win_start = t_peak + float(TIMES[0])
-    t_win_end = t_peak + float(TIMES[-1])
+    t_ref = t_peak + float(args.t_ref)        # Default: t_peak - 4300 M (NRSur7dq4v2 f_low=0 epoch)
+    t_win_start = t_peak + float(TIMES[0])    # -3996 M
+    t_win_end = t_peak + float(TIMES[-1])     # +98 M
 
     # 1. Junk-radiation & waveform time-coverage checks
+    # Before: only h.t[0] <= t_win_start was checked, letting 61% of runs start in junk radiation.
+    # Now: require relaxation_time <= t_ref so both the frame-reference epoch and [-3996, +98] M are clean.
     t_relax = float(row["relaxation_time"])
     if not np.isfinite(t_relax):
         t_relax = float(sim.metadata.get("relaxation_time", np.nan))
@@ -230,6 +272,8 @@ def extract_waveform_and_params(sxs_id: str, row, args):
         )
 
     # 2. Load horizons and extract masses, positions, and inertial spins at t_ref
+    # Before: used catalog `reference_dimensionless_spin1/2` (at arbitrary reference_time, in raw box frame).
+    # Now: evaluate apparent horizons at the exact model reference epoch t_ref = t_peak - 4300 M.
     hor = sim.horizons
     if hor is None or hor.A is None or hor.B is None:
         return None, "missing Horizons A/B data"
@@ -276,12 +320,16 @@ def extract_waveform_and_params(sxs_id: str, row, args):
             f"|chi1|={np.linalg.norm(chi1_inert):.4f}, |chi2|={np.linalg.norm(chi2_inert):.4f}"
         )
 
-    # 3. Build the NRSur7dq4v2 reference frame rotor R_ref at t_ref from post-relaxation waveform
+    # 3. Build the NRSur7dq4v2 reference frame rotor R_ref at t_ref from post-relaxation waveform.
+    # Slice to post-relaxation times so initial junk radiation cannot corrupt dominant_eigenvector_LL.
     idx_relax = int(h.index_closest_to(t_relax))
     if h.t[idx_relax] > t_ref and idx_relax > 0:
         idx_relax -= 1
     h_post = h[idx_relax:]
 
+    # In sxs.WaveformModes, `h.rotate(R)` performs a passive basis rotation where a vector v in the
+    # original frame transforms to `R.conj().rotate(v)` in the new frame, and `R.rotate([0,0,1])`
+    # gives the new +z' axis in the original frame.
     R_copr = h_post.coprecessing_frame()
     R0 = interp_quat(h_post.t, R_copr, t_ref)
     w_orig = interp_vec3(h_post.t, h_post.angular_velocity, t_ref)
@@ -289,13 +337,14 @@ def extract_waveform_and_params(sxs_id: str, row, args):
     if not np.isfinite(w_norm) or w_norm <= 0.0:
         return None, "invalid angular velocity at t_ref"
 
-    # Flip z' if coprecessing axis opposes orbital angular velocity at t_ref
+    # The eigenvector of <L^a L^b> has a +-z sign ambiguity; flip by 180 deg about x if it opposes +omega.
     if float(np.dot(R0.rotate(np.array([0.0, 0.0, 1.0])), w_orig)) < 0.0:
         R0 = R0 * quaternionic.x
 
     # Rotate about z' so arg(-h_22^{SXS,rot}(t_ref)) == target_phi22_ref (0.0 rad).
-    # Equivalently, arg(h_22^{SXS,rot}(t_ref)) == pi + target_phi22_ref, because SXS Strain_N2
-    # and NRSur7dq4v2 have opposite overall polarization sign (h_NRSur = -h_SXS).
+    # Why pi + target: SXS Strain_N2 and NRSur7dq4v2 have opposite overall polarization sign
+    # (h_NRSur = -h_SXS). Under a passive z'-rotation by gamma, h_22 transforms as exp(+2i * gamma) * h_22,
+    # so gamma = -0.5 * (phi0_sxs - pi) sets arg(h_22^{SXS}) = pi (and arg(-h_22^{SXS}) = 0).
     h_at_ref = h_post.interpolate(np.array([t_ref], dtype=np.float64))
     h_ref_rot0 = h_at_ref.rotate(R0)
     phi0_sxs = float(np.angle(h_ref_rot0[0, h_ref_rot0.index(2, 2)].item()))
@@ -306,14 +355,16 @@ def extract_waveform_and_params(sxs_id: str, row, args):
     R_ref = R0 * Rz
 
     # Resolve the m=2 pi-ambiguity (gamma vs gamma + pi):
-    # In NRSur7dq4v2 at t_ref (orbphase=0), the vector from BH2 to BH1 (x1 - x2) points along +x'.
+    # Adding pi around z' leaves h_22 unchanged (exp(2i * pi) = 1), but flips in-plane spins by -1.
+    # In NRSur7dq4v2 at t_ref (orbphase=0), BH1 (heavier) lies on +x' relative to BH2 (x1 - x2 along +x').
     vec_2to1_rot = np.asarray(R_ref.conj().rotate(x1 - x2), dtype=np.float64)
     if vec_2to1_rot[0] < 0.0:
         R_ref = R_ref * quaternionic.z
         vec_2to1_rot = np.asarray(R_ref.conj().rotate(x1 - x2), dtype=np.float64)
     x_axis_ang_deg = float(np.degrees(np.arctan2(vec_2to1_rot[1], vec_2to1_rot[0])))
 
-    # 4. Sanity checks on the aligned frame at t_ref
+    # 4. Sanity checks on the aligned frame at t_ref:
+    # Confirm +z' aligns with omega(t_ref) (typically < 1 deg) and arg(-h_22(t_ref)) ~ 0.
     w_rot = np.asarray(R_ref.conj().rotate(w_orig), dtype=np.float64)
     w_angle_deg = float(np.degrees(np.arccos(np.clip(w_rot[2] / np.linalg.norm(w_rot), -1.0, 1.0))))
     h_ref_final = h_at_ref.rotate(R_ref)
@@ -325,14 +376,15 @@ def extract_waveform_and_params(sxs_id: str, row, args):
     if phi_err > args.max_phi_err:
         return None, f"frame check failed: |arg(-h22_sxs(t_ref)) - target| = {phi_err:.3e} > {args.max_phi_err}"
 
-    # 5. Rotate all modes by the constant rotor R_ref and extract -(2,2) on the target time grid.
-    # Constant rotation commutes with time interpolation; overall minus sign matches NRSur7dq4v2.
+    # 5. Rotate all (l, m) modes by the constant rotor R_ref and extract -(2,2) on the target grid.
+    # Constant rotation commutes with time interpolation; rotating all modes recovers power that
+    # leaked into m != 2 in the tilted SXS box, and the minus sign matches NRSur7dq4v2.
     h_win = h.interpolate(t_peak + TIMES).rotate(R_ref)
     wf_22 = -np.asarray(h_win[:, h_win.index(2, 2)], dtype=np.complex128)
     if wf_22.shape != (LENGTH,) or not np.all(np.isfinite(wf_22)):
         return None, "invalid or non-finite rotated (2,2) waveform"
 
-    # 6. Rotate horizon spins into the exact same frame
+    # 6. Rotate horizon spins into the exact same co-orbital frame at t_ref.
     chi1 = np.asarray(R_ref.conj().rotate(chi1_inert), dtype=np.float64)
     chi2 = np.asarray(R_ref.conj().rotate(chi2_inert), dtype=np.float64)
     if not (np.all(np.isfinite(chi1)) and np.all(np.isfinite(chi2))):

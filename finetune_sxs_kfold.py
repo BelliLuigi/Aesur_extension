@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-K-Fold Cross-Validation SXS Fine-Tuning for Stage 2 Full Models (WIRMAE & IRMAE-L1).
+K-Fold Cross-Validation SXS Fine-Tuning for Stage 2 Full Models (WIRMAE & IRMAE).
 
 Fine-tunes pretrained Stage 2 ResFull Amplitude and Phase models (both ResMapper
 and Decoder unfrozen) on an SXS HDF5 dataset using K-fold cross-validation:
@@ -14,7 +14,7 @@ and Decoder unfrozen) on an SXS HDF5 dataset using K-fold cross-validation:
   - Preserves each checkpoint's original NRSur normalization (p_mu, p_sd, mu_ph, sd_ph).
 
 Usage examples:
-  python finetune_sxs_kfold.py --model irmae_l1
+  python finetune_sxs_kfold.py --model irmae
   python finetune_sxs_kfold.py --model wirmae
   python finetune_sxs_kfold.py --model both
 """
@@ -58,11 +58,11 @@ DEFAULT_CHECKPOINTS = {
         "display": "WIRMAE",
         "color": "#2ca02c",
     },
-    "irmae_l1": {
-        "amp": "model_weights/mapper_amp_L1_amp_mapper_best.pt",
-        "phase": "model_weights/mapper_phase_L1_phase_mapper_best.pt",
-        "display": "IRMAE-L1",
-        "color": "#ff7f0e",
+    "irmae": {
+        "amp": "model_weights/mapper_amp_irmae_amp_mapper_best.pt",
+        "phase": "model_weights/mapper_phase_irmae_phase_mapper_best.pt",
+        "display": "IRMAE",
+        "color": "#1f77b4",
     },
 }
 
@@ -72,14 +72,14 @@ DEFAULT_CHECKPOINTS = {
 # ---------------------------------------------------------------------------
 def parse_args():
     p = argparse.ArgumentParser(
-        description="K-Fold SXS fine-tuning for WIRMAE and IRMAE-L1 Stage 2 full models (SOAP + CosineAnnealing, f64)."
+        description="K-Fold SXS fine-tuning for WIRMAE and IRMAE Stage 2 full models (SOAP + CosineAnnealing, f64)."
     )
     p.add_argument(
         "--model",
         type=str,
         required=True,
-        choices=["wirmae", "irmae_l1", "both"],
-        help="Model family to fine-tune: 'wirmae', 'irmae_l1', or 'both'",
+        choices=["wirmae", "irmae", "both"],
+        help="Model family to fine-tune: 'wirmae', 'irmae', or 'both'",
     )
     p.add_argument(
         "--dataset",
@@ -96,13 +96,13 @@ def parse_args():
     p.add_argument("--out_dir", type=str, default="runs", help="Directory for plots, NPZ, and CSV (default: runs)")
     p.add_argument("--weights_dir", type=str, default="model_weights", help="Directory for fold checkpoints (default: model_weights)")
 
-    # Checkpoint overrides (used when --model is wirmae or irmae_l1; ignored for 'both' unless model-specific flags used)
+    # Checkpoint overrides (used when --model is wirmae or irmae; ignored for 'both' unless model-specific flags used)
     p.add_argument("--amp_ckpt", type=str, default=None, help="Override pretrained amplitude ResFull checkpoint (.pt)")
     p.add_argument("--phase_ckpt", type=str, default=None, help="Override pretrained phase ResFull checkpoint (.pt)")
     p.add_argument("--wirmae_amp_ckpt", type=str, default=DEFAULT_CHECKPOINTS["wirmae"]["amp"])
     p.add_argument("--wirmae_phase_ckpt", type=str, default=DEFAULT_CHECKPOINTS["wirmae"]["phase"])
-    p.add_argument("--irmae_l1_amp_ckpt", type=str, default=DEFAULT_CHECKPOINTS["irmae_l1"]["amp"])
-    p.add_argument("--irmae_l1_phase_ckpt", type=str, default=DEFAULT_CHECKPOINTS["irmae_l1"]["phase"])
+    p.add_argument("--irmae_amp_ckpt", type=str, default=DEFAULT_CHECKPOINTS["irmae"]["amp"])
+    p.add_argument("--irmae_phase_ckpt", type=str, default=DEFAULT_CHECKPOINTS["irmae"]["phase"])
 
     # K-Fold & Data
     p.add_argument("--folds", type=int, default=5, help="Number of CV folds (default: 5)")
@@ -628,7 +628,7 @@ def save_kfold_pdf(
 
 
 # ---------------------------------------------------------------------------
-# Run K-Fold Fine-Tuning for One Model Family (wirmae or irmae_l1)
+# Run K-Fold Fine-Tuning for One Model Family (wirmae or irmae)
 # ---------------------------------------------------------------------------
 def run_model_kfold(
     model_key: str,
@@ -898,7 +898,7 @@ def save_both_comparison_plot(results: list[dict], n_samples: int, dataset_name:
     ax.set_xscale("log")
     ax.set_xlabel("Joint Waveform Mismatch  (1 - Overlap)", fontsize=12)
     ax.set_ylabel(f"Count  (N = {n_samples:,} SXS waveforms)", fontsize=12)
-    ax.set_title(f"SXS {n_folds}-Fold Fine-Tuning Comparison: WIRMAE vs IRMAE-L1 ({dataset_name})", fontsize=13, fontweight="bold")
+    ax.set_title(f"SXS {n_folds}-Fold Fine-Tuning Comparison: WIRMAE vs IRMAE ({dataset_name})", fontsize=13, fontweight="bold")
     ax.grid(True, which="major", linestyle="--", alpha=0.45)
     ax.grid(True, which="minor", linestyle=":", alpha=0.25)
     ax.legend(loc="upper left", fontsize=9.2, framealpha=0.92)
@@ -942,15 +942,15 @@ def main():
     folds_indices = [np.sort(chunk) for chunk in np.array_split(perm, args.folds)]
     print(f"Prepared {args.folds} folds (sizes: {[len(f) for f in folds_indices]}, seed={args.seed}).")
 
-    models_to_run = ["wirmae", "irmae_l1"] if args.model == "both" else [args.model]
+    models_to_run = ["wirmae", "irmae"] if args.model == "both" else [args.model]
     results = []
     for mkey in models_to_run:
         if args.model != "both":
-            amp_p = args.amp_ckpt or (args.wirmae_amp_ckpt if mkey == "wirmae" else args.irmae_l1_amp_ckpt)
-            ph_p = args.phase_ckpt or (args.wirmae_phase_ckpt if mkey == "wirmae" else args.irmae_l1_phase_ckpt)
+            amp_p = args.amp_ckpt or (args.wirmae_amp_ckpt if mkey == "wirmae" else args.irmae_amp_ckpt)
+            ph_p = args.phase_ckpt or (args.wirmae_phase_ckpt if mkey == "wirmae" else args.irmae_phase_ckpt)
         else:
-            amp_p = args.wirmae_amp_ckpt if mkey == "wirmae" else args.irmae_l1_amp_ckpt
-            ph_p = args.wirmae_phase_ckpt if mkey == "wirmae" else args.irmae_l1_phase_ckpt
+            amp_p = args.wirmae_amp_ckpt if mkey == "wirmae" else args.irmae_amp_ckpt
+            ph_p = args.wirmae_phase_ckpt if mkey == "wirmae" else args.irmae_phase_ckpt
 
         res = run_model_kfold(
             model_key=mkey,
@@ -965,7 +965,7 @@ def main():
 
     if len(results) == 2:
         ts = datetime.now().strftime("%Y%m%d_%H%M")
-        comp_path = os.path.join(args.out_dir, f"sxs_ft_wirmae_vs_irmae_l1_k{args.folds}_{ts}.png")
+        comp_path = os.path.join(args.out_dir, f"sxs_ft_wirmae_vs_irmae_k{args.folds}_{ts}.png")
         save_both_comparison_plot(results, n_samples, os.path.basename(args.dataset), args.folds, comp_path)
 
 
