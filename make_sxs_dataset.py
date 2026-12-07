@@ -517,7 +517,7 @@ def main():
         f.attrs["frame_aligned"] = True
     os.replace(tmp_output, args.output)
     if os.path.exists(partial_path):
-        os.remove(partial_path)
+        os.remove(partial_path) 
 
     print(f"Saved {len(waveforms)} waveforms to {args.output} (skipped {len(skipped)}).")
 

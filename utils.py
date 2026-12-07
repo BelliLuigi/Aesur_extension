@@ -117,19 +117,144 @@ def compute_mismatches(
     return np.array(mismatches, dtype=np.float64)
 
 
-def reconstruct_inertial_waveform(cooA, cooP, ophase, q, cooSub=None, norm_phase: float = 100.0):
+def coorb_complex_to_reim(wfs_coorb):
     """
-    Reconstructs the inertial-frame (2, 2) waveform from co-orbital components
-    following Section III G of Pürrer et al. (2026):
-      1. Unscales orbital phase to physical radians: phi_orb = ophase * norm_phase
-      2. Forms orbital rotation quaternion: R_z = (cos(phi/2), 0, 0, sin(phi/2))
-      3. Composes full rotation quaternion: R = q_copr (x) R_z
-      4. Projects R onto unit sphere
-      5. Forms co-orbital modes array (m in [-2, ..., 2]) with h_{2,-2} = (h_{2,2})*
-         and optional subdominant modes h_{2,-1}, h_{2,0}, h_{2,+1} from cooSub (6, L)
-      6. Applies Wigner-D rotation to inertial frame: h_inert_22 = (rotateWaveform(R, h_modes))[4]
+    Convert complex co-orbital l=2 modes (..., 5, L) [m = -2, -1, 0, 1, 2] into
+    10 smooth real channels (..., 10, L) ordered [Re(-2), Im(-2), ..., Re(+2), Im(+2)].
+    Avoids polar amplitude/phase unwrapping singularities at late ringdown.
+    """
+    arr = np.asarray(wfs_coorb)
+    if arr.shape[-2] != 5:
+        raise ValueError(f"Expected 5 co-orbital modes along axis -2, got shape {arr.shape}")
+    out_shape = (*arr.shape[:-2], 10, arr.shape[-1])
+    out = np.empty(out_shape, dtype=np.float64 if arr.dtype == np.complex128 else np.float32)
+    out[..., 0::2, :] = arr.real
+    out[..., 1::2, :] = arr.imag
+    return out
 
-    Supports both single waveform (1D / 2D) and batched tensors/arrays.
+
+def coorb_reim_to_complex(reim):
+    """
+    Convert 10 real co-orbital channels (..., 10, L) ordered
+    [Re(-2), Im(-2), ..., Re(+2), Im(+2)] back to complex (..., 5, L) modes.
+    """
+    arr = np.asarray(reim, dtype=np.float64)
+    if arr.shape[-2] != 10:
+        raise ValueError(f"Expected 10 Re/Im channels along axis -2, got shape {arr.shape}")
+    return arr[..., 0::2, :] + 1j * arr[..., 1::2, :]
+
+
+def reconstruct_inertial_from_coorb_modes(
+    coorb_modes,
+    ophase,
+    q,
+    norm_phase: float = 1.0,
+    return_all_modes: bool = False,
+):
+    """
+    Reconstructs inertial-frame l=2 waveform mode(s) from all 5 co-orbital modes
+    m in [-2, -1, 0, 1, 2] without assuming h_{2,-2} = conj(h_{2,2}) and without
+    polar phase unwrapping.
+
+    Inputs (single or batched, numpy or torch.Tensor):
+      - coorb_modes: (5, L) / (B, 5, L) complex  OR  (10, L) / (B, 10, L) real Re/Im
+      - ophase:      (L,) / (B, L) / (B, 1, L) orbital phase (multiplied by norm_phase -> rad)
+      - q:           (4, L) / (B, 4, L) coprecessing quaternion
+      - norm_phase:  scale factor to convert ophase to physical radians (default 1.0)
+      - return_all_modes: if True return (5, L)/(B, 5, L); else return inertial (2, 2) only
+    """
+    global rotateWaveform, multiplyQuats
+    if rotateWaveform is None or multiplyQuats is None:
+        try:
+            from gwsurrogate.new.precessing_surrogate import rotateWaveform, multiplyQuats
+        except ImportError as e:
+            raise ImportError(f"gwsurrogate is required for inertial waveform reconstruction: {e}")
+
+    if isinstance(coorb_modes, torch.Tensor):
+        coorb_modes = coorb_modes.detach().cpu().numpy()
+    if isinstance(ophase, torch.Tensor):
+        ophase = ophase.detach().cpu().numpy()
+    if isinstance(q, torch.Tensor):
+        q = q.detach().cpu().numpy()
+
+    coorb_modes = np.asarray(coorb_modes)
+    ophase = np.asarray(ophase)
+    q = np.asarray(q)
+
+    if ophase.ndim == 3 and ophase.shape[1] == 1:
+        ophase = ophase.squeeze(1)
+
+    is_single = (coorb_modes.ndim == 2)
+    if is_single:
+        coorb_modes = coorb_modes[np.newaxis, ...]
+        ophase = ophase[np.newaxis, :]
+        q = q[np.newaxis, ...]
+
+    if np.iscomplexobj(coorb_modes):
+        if coorb_modes.shape[1] != 5:
+            raise ValueError(f"Expected complex coorb_modes shape (B, 5, L), got {coorb_modes.shape}")
+        h_modes_all = coorb_modes.astype(np.complex128, copy=False)
+    else:
+        if coorb_modes.shape[1] != 10:
+            raise ValueError(f"Expected real Re/Im coorb_modes shape (B, 10, L), got {coorb_modes.shape}")
+        h_modes_all = coorb_reim_to_complex(coorb_modes)
+
+    B, _, L = h_modes_all.shape
+    out_shape = (B, 5, L) if return_all_modes else (B, L)
+    h_inert = np.empty(out_shape, dtype=np.complex128)
+
+    for b in range(B):
+        phi_orb = ophase[b].astype(np.float64) * norm_phase
+        q_rot = np.zeros((4, L), dtype=np.float64)
+        q_rot[0] = np.cos(phi_orb / 2.0)
+        q_rot[3] = np.sin(phi_orb / 2.0)
+
+        q_b = q[b].astype(np.float64)
+        q_full = multiplyQuats(q_b, q_rot)
+        q_full = q_full / np.maximum(np.linalg.norm(q_full, axis=0, keepdims=True), 1e-12)
+
+        rotated = rotateWaveform(q_full, h_modes_all[b])
+        h_inert[b] = rotated if return_all_modes else rotated[4]
+
+    return h_inert[0] if is_single else h_inert
+
+
+def compute_inertial_mismatches_reim(
+    pred_coorb,
+    pred_ophase,
+    pred_q,
+    true_inertial,
+    true_coorb=None,
+    true_ophase=None,
+    true_q=None,
+    swap_component: str = None,
+    norm_phase: float = 1.0,
+):
+    """
+    Computes inertial (2, 2) mismatches using all 5 co-orbital modes (complex or 10-channel Re/Im).
+    Supports leave-one-out swapping: swap_component in {None, 'ophase', 'q', 'coo'}.
+    """
+    eff_coorb = true_coorb if (swap_component == 'coo' and true_coorb is not None) else pred_coorb
+    eff_ophase = true_ophase if (swap_component == 'ophase' and true_ophase is not None) else pred_ophase
+    eff_q = true_q if (swap_component == 'q' and true_q is not None) else pred_q
+
+    rec_inertial = reconstruct_inertial_from_coorb_modes(
+        eff_coorb, eff_ophase, eff_q, norm_phase=norm_phase
+    )
+    rec_t = rec_inertial if isinstance(rec_inertial, torch.Tensor) else torch.from_numpy(rec_inertial)
+    true_t = true_inertial if isinstance(true_inertial, torch.Tensor) else torch.from_numpy(true_inertial)
+    match = TasosOverlapTorch(true_t, rec_t)
+    return torch.clamp(1.0 - match, min=0.0).cpu().numpy().astype(np.float64)
+
+
+def reconstruct_inertial_waveform(cooA, cooP, ophase, q, cooSub=None, norm_phase: float = 100.0, coo_m2=None):
+    """
+    Reconstructs the inertial-frame (2, 2) waveform from polar co-orbital (2, 2)
+    components (legacy path). For full precessing accuracy without ringdown phase
+    unwrapping artifacts, prefer `reconstruct_inertial_from_coorb_modes`.
+
+    Optional `coo_m2`: true co-orbital (2, -2) mode as complex (L,)/(B, L) or
+    Re/Im (2, L)/(B, 2, L). If omitted, falls back to conj(h_{2,2}) (aligned-spin symmetry).
     """
     global rotateWaveform, multiplyQuats
     if rotateWaveform is None or multiplyQuats is None:
@@ -149,6 +274,8 @@ def reconstruct_inertial_waveform(cooA, cooP, ophase, q, cooSub=None, norm_phase
         q = q.detach().cpu().numpy()
     if cooSub is not None and isinstance(cooSub, torch.Tensor):
         cooSub = cooSub.detach().cpu().numpy()
+    if coo_m2 is not None and isinstance(coo_m2, torch.Tensor):
+        coo_m2 = coo_m2.detach().cpu().numpy()
 
     # Squeeze channel dim if present
     if cooA.ndim == 3 and cooA.shape[1] == 1:
@@ -166,6 +293,10 @@ def reconstruct_inertial_waveform(cooA, cooP, ophase, q, cooSub=None, norm_phase
         q = q[np.newaxis, ...]
         if cooSub is not None and cooSub.ndim == 2:
             cooSub = cooSub[np.newaxis, ...]
+        if coo_m2 is not None:
+            coo_m2 = np.asarray(coo_m2)
+            if (np.iscomplexobj(coo_m2) and coo_m2.ndim == 1) or (not np.iscomplexobj(coo_m2) and coo_m2.ndim == 2):
+                coo_m2 = coo_m2[np.newaxis, ...]
 
     B, L = cooA.shape
     h_inert_22 = np.empty((B, L), dtype=np.complex128)
@@ -188,12 +319,17 @@ def reconstruct_inertial_waveform(cooA, cooP, ophase, q, cooSub=None, norm_phase
         q_full = q_full / q_norm
 
         # 5. Co-orbital modes array (2, -2..2)
-        # h_{2,2} = A * exp(-i * phase * norm_phase), h_{2,-2} = (h_{2,2})*
         h_22_coorb = np.clip(cooA[b], 0.0, None).astype(np.float64) * np.exp(
             -1j * cooP[b].astype(np.float64) * norm_phase
         )
         h_modes = np.zeros((5, L), dtype=np.complex128)
-        h_modes[0] = np.conj(h_22_coorb)  # (2, -2)
+        if coo_m2 is not None:
+            m2_b = coo_m2[b]
+            h_modes[0] = m2_b.astype(np.complex128) if np.iscomplexobj(m2_b) else (
+                m2_b[0].astype(np.float64) + 1j * m2_b[1].astype(np.float64)
+            )
+        else:
+            h_modes[0] = np.conj(h_22_coorb)  # (2, -2) aligned-spin fallback
         h_modes[4] = h_22_coorb           # (2, 2)
         if cooSub is not None:
             sub_b = cooSub[b].astype(np.float64)
