@@ -92,6 +92,8 @@ def parse_args():
         action="store_true",
         help="Disable NRSur7dq4 domain filtering when loading grouped SXS:BBH:* HDF5 files",
     )
+    p.add_argument("--q_min", type=float, default=None, help="Optional minimum mass ratio q filter (applies to both flat and grouped datasets)")
+    p.add_argument("--q_max", type=float, default=None, help="Optional maximum mass ratio q filter (applies to both flat and grouped datasets)")
     p.add_argument("--title", type=str, default=None, help="Run prefix for saved checkpoints/plots (default: auto)")
     p.add_argument("--out_dir", type=str, default="runs", help="Directory for plots, NPZ, and CSV (default: runs)")
     p.add_argument("--weights_dir", type=str, default="model_weights", help="Directory for fold checkpoints (default: model_weights)")
@@ -153,7 +155,12 @@ class LogWeightedPhaseMSELoss(nn.Module):
 # ---------------------------------------------------------------------------
 # SXS Dataset Loader (supports both grouped SXS:BBH:* and flat HDF5 schemas)
 # ---------------------------------------------------------------------------
-def load_sxs_dataset(filepath: str, apply_filter: bool = True) -> dict:
+def load_sxs_dataset(
+    filepath: str,
+    apply_filter: bool = True,
+    q_min: float | None = None,
+    q_max: float | None = None,
+) -> dict:
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"SXS dataset not found: {filepath}")
 
@@ -202,6 +209,21 @@ def load_sxs_dataset(filepath: str, apply_filter: bool = True) -> dict:
             params_np = np.stack(params).astype(np.float64)
             names = np.array(sim_names)
             schema = f"grouped (7dq4_filter={apply_filter})"
+
+    if q_min is not None or q_max is not None:
+        q_vals = params_np[:, 0]
+        q_mask = np.ones(len(q_vals), dtype=bool)
+        if q_min is not None:
+            q_mask &= q_vals >= q_min
+        if q_max is not None:
+            q_mask &= q_vals <= q_max
+        n_before = len(q_vals)
+        wf_np = wf_np[q_mask]
+        params_np = params_np[q_mask]
+        names = names[q_mask]
+        if len(params_np) == 0:
+            raise RuntimeError(f"No waveforms left in '{filepath}' after q filter [{q_min}, {q_max}].")
+        schema += f", q in [{q_min if q_min is not None else '-inf'}, {q_max if q_max is not None else '+inf'}] ({len(params_np)}/{n_before})"
 
     n_samples, sample_len = wf_np.shape
     ampl_np = np.abs(wf_np).astype(np.float64)
@@ -775,6 +797,8 @@ def run_model_kfold(
                 "stage": "sxs_finetune_kfold",
                 "pretrained_ckpt": amp_ckpt_path,
                 "sxs_dataset": args.dataset,
+                "q_min": args.q_min,
+                "q_max": args.q_max,
                 "fold": k,
                 "n_folds": args.folds,
                 "seed": args.seed,
@@ -794,6 +818,8 @@ def run_model_kfold(
                 "stage": "sxs_finetune_kfold",
                 "pretrained_ckpt": phase_ckpt_path,
                 "sxs_dataset": args.dataset,
+                "q_min": args.q_min,
+                "q_max": args.q_max,
                 "fold": k,
                 "n_folds": args.folds,
                 "seed": args.seed,
@@ -932,7 +958,12 @@ def main():
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(args.seed)
 
-    sxs_data = load_sxs_dataset(args.dataset, apply_filter=not args.no_filter)
+    sxs_data = load_sxs_dataset(
+        args.dataset,
+        apply_filter=not args.no_filter,
+        q_min=args.q_min,
+        q_max=args.q_max,
+    )
     n_samples = sxs_data["n_samples"]
     if args.folds > n_samples:
         raise ValueError(f"--folds ({args.folds}) cannot exceed number of samples ({n_samples}).")
