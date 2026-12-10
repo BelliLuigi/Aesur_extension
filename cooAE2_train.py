@@ -27,6 +27,7 @@ import pandas as pd
 import pytorch_optimizer as opt_add
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -34,28 +35,40 @@ from models_coo import COOAE, init_kaiming_weights
 from utils import coorb_complex_to_reim, compute_inertial_mismatches_reim
 
 # =============================================================================
-# LOSS WEIGHTS (PLACEHOLDERS — replace with justified weights once measured)
+# LOSS WEIGHTS (Measured on N=2000 NRSur7dq4v2 waveforms via compute_mode_weights.py)
 # Mode order: [m=-2, m=-1, m=0, m=+1, m=+2]
 # =============================================================================
 MODE_NAMES = ["(2,-2)", "(2,-1)", "(2,0)", "(2,+1)", "(2,+2)"]
 
-# TODO: Replace these placeholder weights with justified values (e.g., fractional
-# mode energy E_m / sum(E_m) or inertial-mismatch sensitivity per mode).
-MODE_WEIGHTS_MISMATCH = [1.0, 0.2, 0.1, 0.2, 1.0]  # PLACEHOLDER: (2, +/-2) weigh more
-MODE_WEIGHTS_L1       = [1.0, 0.2, 0.1, 0.2, 1.0]  # PLACEHOLDER: (2, +/-2) weigh more
+#MODE_WEIGHTS_MISMATCH = [0.00218, 0.00014, 0.00003, 0.00149, 1.0]  # Mean
+MODE_WEIGHTS_MISMATCH = [0.02621, 0.00136, 0.00024, 0.00612, 1.0]  # P99 (strongly precessing tail)
 
-LAMBDA_MISMATCH = 1.0  # PLACEHOLDER: relative weight of mismatch term
-LAMBDA_L1       = 1.0  # PLACEHOLDER: relative weight of L1 term
+# Inertial (2,2) linear amplitude sensitivity: <|D^(2)_{2,m}(t)|> (scaled max=1)
+#MODE_WEIGHTS_L1 = [0.01447, 0.05645, 0.16401, 0.41901, 1.0]  # Mean
+MODE_WEIGHTS_L1 = [0.07541, 0.20050, 0.36027, 0.53269, 1.0]  # P99
+
+# Self-switching log(MM) + SmoothL1 weights (measured gradient crossover at rel_err ~ 0.1, MM ~ 5e-3):
+#   - Early/tail (> 5e-3): 500 * L1 dominates & locks mode amplitude scales
+#   - Bulk (< 5e-5):       log(MM) dominates 10:1 -> 100:1+ down to LOG_MM_EPS
+LAMBDA_MISMATCH = 1.0
+LAMBDA_L1       = 500.0
+LOG_MM_EPS      = 1e-11
+L1_BETA         = 1e-5
 
 
 # =============================================================================
-# Weighted Per-Mode Mismatch + L1 Loss
+# Weighted Log-Mismatch + SmoothL1 Loss
 # =============================================================================
 class WeightedModeMismatchL1Loss(nn.Module):
     """
-    Computes weighted sum across the 5 l=2 co-orbital modes of:
-      - Phase-sensitive complex mismatch: 1 - Re(<h_true, h_pred>) / (||h_true|| ||h_pred|| + eps)
-      - L1 error on (Re, Im)
+    Computes per-sample log of the weighted 5-mode mismatch proxy for inertial (2,2)
+    plus weighted SmoothL1 (exact L1 above l1_beta) to lock mode amplitude scales:
+
+        MM_{i,m}    = 0.5 * || p_{i,m}/||p_{i,m}|| - t_{i,m}/||t_{i,m}|| ||^2   (cancellation-free)
+        MM_w_i      = sum_m w_mm[m] * MM_{i,m}
+        loss_log_mm = mean_i log(MM_w_i + log_eps)
+        loss_l1     = sum_m w_l1[m] * mean_{i,c,t} SmoothL1_beta(p_{i,m,c,t} - t_{i,m,c,t})
+        total       = lambda_mm * loss_log_mm + lambda_l1 * loss_l1
 
     Input / target shape: (B, 10, L) ordered [Re(-2), Im(-2), ..., Re(+2), Im(+2)].
     """
@@ -66,7 +79,9 @@ class WeightedModeMismatchL1Loss(nn.Module):
         weights_l1=MODE_WEIGHTS_L1,
         lambda_mm: float = LAMBDA_MISMATCH,
         lambda_l1: float = LAMBDA_L1,
-        eps: float = 1e-12,
+        log_eps: float = LOG_MM_EPS,
+        l1_beta: float = L1_BETA,
+        norm_eps: float = 1e-30,
     ):
         super().__init__()
         w_mm = torch.tensor(weights_mm, dtype=torch.float64)
@@ -75,29 +90,36 @@ class WeightedModeMismatchL1Loss(nn.Module):
         self.register_buffer("w_l1", w_l1 / w_l1.sum())
         self.lambda_mm = float(lambda_mm)
         self.lambda_l1 = float(lambda_l1)
-        self.eps = float(eps)
+        self.log_eps = float(log_eps)
+        self.l1_beta = float(l1_beta)
+        self.norm_eps = float(norm_eps)
 
     def forward(self, pred: torch.Tensor, target: torch.Tensor):
         # Reshape (B, 10, L) -> (B, 5, 2, L): dim 2 is [Re, Im]
         p = pred.view(pred.shape[0], 5, 2, pred.shape[-1])
         t = target.view(target.shape[0], 5, 2, target.shape[-1])
 
-        # Phase-sensitive real inner product Re(<t, p>) = sum_L (t_re*p_re + t_im*p_im)
-        dot_re = (t * p).sum(dim=(2, 3))                               # (B, 5)
-        norm_t = torch.sqrt((t * t).sum(dim=(2, 3)) + self.eps)        # (B, 5)
-        norm_p = torch.sqrt((p * p).sum(dim=(2, 3)) + self.eps)        # (B, 5)
-        mm_per_mode = torch.clamp(1.0 - dot_re / (norm_t * norm_p), min=0.0).mean(dim=0)  # (5,)
+        # Cancellation-free 0.5 * ||p_hat - t_hat||^2 = 1 - Re<p_hat, t_hat> (float64)
+        p_hat = p / torch.sqrt((p * p).sum(dim=(2, 3), keepdim=True) + self.norm_eps)
+        t_hat = t / torch.sqrt((t * t).sum(dim=(2, 3), keepdim=True) + self.norm_eps)
+        mm_bm = 0.5 * ((p_hat - t_hat) ** 2).sum(dim=(2, 3))           # (B, 5), strictly >= 0
 
-        # L1 error per mode (mean over batch, Re/Im, and time)
-        l1_per_mode = torch.abs(p - t).mean(dim=(0, 2, 3))             # (5,)
+        mm_weighted = (self.w_mm * mm_bm).sum(dim=1)                   # (B,)
+        loss_log_mm = torch.log(mm_weighted + self.log_eps).mean()
 
-        w_mm = self.w_mm.to(dtype=pred.dtype, device=pred.device)
-        w_l1 = self.w_l1.to(dtype=pred.dtype, device=pred.device)
+        # SmoothL1 per mode (exact L1 above l1_beta, smooth near 0)
+        if self.l1_beta > 0.0:
+            l1_per_mode = F.smooth_l1_loss(p, t, beta=self.l1_beta, reduction="none").mean(dim=(0, 2, 3))
+        else:
+            l1_per_mode = torch.abs(p - t).mean(dim=(0, 2, 3))         # (5,)
 
-        loss_mm = (w_mm * mm_per_mode).sum()
-        loss_l1 = (w_l1 * l1_per_mode).sum()
-        total = self.lambda_mm * loss_mm + self.lambda_l1 * loss_l1
-        return total, loss_mm.detach(), loss_l1.detach(), mm_per_mode.detach(), l1_per_mode.detach()
+        loss_l1 = (self.w_l1 * l1_per_mode).sum()
+
+        total = self.lambda_mm * loss_log_mm + self.lambda_l1 * loss_l1
+        # Return physical mean weighted mismatch (strictly >= 0) for semilogy logging
+        mm_mean = mm_weighted.mean().detach()
+        mm_per_mode = mm_bm.mean(dim=0).detach()
+        return total, mm_mean, loss_l1.detach(), mm_per_mode, l1_per_mode.detach()
 
 
 # =============================================================================
@@ -105,8 +127,8 @@ class WeightedModeMismatchL1Loss(nn.Module):
 # =============================================================================
 def parse_args():
     p = argparse.ArgumentParser(description="Train 10-ch COOAE with SOAP + CosineAnnealingLR")
-    p.add_argument("--data", type=str, default="../datasets/NRSur7dq4v2_dataset.hdf", help="Path to 5-mode HDF5 dataset")
-    p.add_argument("--out_dir", type=str, default="../runs/cooAE2", help="Directory for checkpoints, CSV, and PDF")
+    p.add_argument("--data", type=str, default="./datasets/NRSur7dq4v2_dataset.hdf", help="Path to 5-mode HDF5 dataset")
+    p.add_argument("--out_dir", type=str, default="./runs/cooAE2", help="Directory for checkpoints, CSV, and PDF")
     p.add_argument("--title", type=str, default=None, help="Run name (default: cooAE2_<timestamp>)")
     p.add_argument("--epochs", type=int, default=3000, help="Total training epochs")
     p.add_argument("--batch_size", type=int, default=256, help="Batch size")
@@ -118,7 +140,6 @@ def parse_args():
     p.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt to resume from")
     p.add_argument("--max_samples", type=int, default=0, help="Cap dataset size for quick tests (0 = all)")
     p.add_argument("--seed", type=int, default=42, help="Random seed for split & init")
-    p.add_argument("--f64", action="store_true", help="Train in float64 instead of float32")
     return p.parse_args()
 
 
@@ -143,9 +164,9 @@ def generate_pdf_report(
         fig.suptitle(f"{title} — Training Summary", fontsize=13, fontweight="bold")
 
         ax = axes[0, 0]
-        ax.semilogy(epochs, history["train_loss"], label="Train", lw=1.3)
-        ax.semilogy(epochs, history["val_loss"], label="Val", lw=1.3)
-        ax.set_title("Total Weighted Loss")
+        ax.plot(epochs, history["train_loss"], label="Train", lw=1.3)
+        ax.plot(epochs, history["val_loss"], label="Val", lw=1.3)
+        ax.set_title("Total Weighted Loss (logMM + L1)")
         ax.set_xlabel("Epoch")
         ax.grid(True, alpha=0.3)
         ax.legend()
@@ -278,14 +299,18 @@ def main():
     args = parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
     title = args.title or f"cooAE2_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    dtype = torch.float64 if args.f64 else torch.float32
+    dtype = torch.float64
+    torch.set_default_dtype(dtype)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
     print(f"=== {title} | device={device} | dtype={dtype} | epochs={args.epochs} | lr={args.lr}->{args.min_lr} ===")
-    print(f"Mode weights (PLACEHOLDER) | MM={MODE_WEIGHTS_MISMATCH} | L1={MODE_WEIGHTS_L1}")
+    print(
+        f"Mode weights (P99) | MM={MODE_WEIGHTS_MISMATCH} | L1={MODE_WEIGHTS_L1} | "
+        f"lambda_mm={LAMBDA_MISMATCH}, lambda_l1={LAMBDA_L1}, log_eps={LOG_MM_EPS:.0e}"
+    )
 
     # 1. Load 5-mode co-orbital dataset
     with h5py.File(args.data, "r") as f:
@@ -294,7 +319,7 @@ def main():
         wfs_coorb = f["Waveforms_coorb"][:n]
         if wfs_coorb.ndim != 3 or wfs_coorb.shape[1] != 5:
             raise ValueError(f"Expected Waveforms_coorb shape (N, 5, 2048), got {wfs_coorb.shape}")
-        x_10ch = coorb_complex_to_reim(wfs_coorb).astype(np.float64 if args.f64 else np.float32)
+        x_10ch = coorb_complex_to_reim(wfs_coorb).astype(np.float64)
 
         # Split indices reproducibly (80 / 10 / 10)
         rng = np.random.default_rng(args.seed)
@@ -329,7 +354,7 @@ def main():
     print(f"Model: COOAE | params={n_params:,} | latent_dim={model.latent_dim}")
 
     criterion = WeightedModeMismatchL1Loss().to(device=device, dtype=dtype)
-    soap_eps = 1e-16 if args.f64 else 1e-8
+    soap_eps = 1e-16
     optimizer = opt_add.SOAP(
         model.parameters(),
         lr=args.lr,
