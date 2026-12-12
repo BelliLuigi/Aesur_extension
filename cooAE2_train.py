@@ -14,6 +14,7 @@ Features:
 """
 import argparse
 import os
+import sys
 import time
 from datetime import datetime
 
@@ -130,11 +131,11 @@ def parse_args():
     p.add_argument("--data", type=str, default="./datasets/NRSur7dq4v2_dataset.hdf", help="Path to 5-mode HDF5 dataset")
     p.add_argument("--out_dir", type=str, default="./runs/cooAE2", help="Directory for checkpoints, CSV, and PDF")
     p.add_argument("--title", type=str, default=None, help="Run name (default: cooAE2_<timestamp>)")
-    p.add_argument("--epochs", type=int, default=3000, help="Total training epochs")
+    p.add_argument("--epochs", type=int, default=2000, help="Total training epochs")
     p.add_argument("--batch_size", type=int, default=256, help="Batch size")
     p.add_argument("--lr", type=float, default=1e-3, help="Initial learning rate")
     p.add_argument("--min_lr", type=float, default=5e-7, help="Final cosine learning rate")
-    p.add_argument("--precond_freq", type=int, default=15, help="SOAP precondition frequency")
+    p.add_argument("--precond_freq", type=int, default=30, help="SOAP precondition frequency")
     p.add_argument("--grad_clip", type=float, default=1.0, help="Gradient norm clip (0 disables)")
     p.add_argument("--ckpt_every", type=int, default=100, help="Save resumable checkpoint every N epochs")
     p.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt to resume from")
@@ -292,6 +293,19 @@ def generate_pdf_report(
     print(f"PDF report saved: {pdf_path}")
 
 
+def compile_model(model: nn.Module, label: str = "COOAE") -> nn.Module:
+    if sys.version_info >= (3, 13):
+        print(f"Notice: torch.compile not supported on Python 3.13+; running {label} eager.")
+        return model
+    try:
+        compiled = torch.compile(model)
+        print(f"Compiled {label} with torch.compile.")
+        return compiled
+    except Exception as e:
+        print(f"Notice: torch.compile failed for {label} ({e}); running eager.")
+        return model
+
+
 # =============================================================================
 # Main Training Loop
 # =============================================================================
@@ -337,13 +351,23 @@ def main():
         test_orb = f["Dynamics/orbphase"][idx_test_sorted].astype(np.float64)
         test_x10_sorted = x_10ch[idx_test_sorted]
 
+    num_workers = 4
+    pin = device.type == "cuda"
     train_loader = DataLoader(
         TensorDataset(torch.from_numpy(x_10ch[idx_train])),
-        batch_size=args.batch_size, shuffle=True, pin_memory=(device.type == "cuda"),
+        batch_size=args.batch_size,
+        shuffle=True,
+        pin_memory=pin,
+        num_workers=num_workers,
+        persistent_workers=(num_workers > 0),
     )
     val_loader = DataLoader(
         TensorDataset(torch.from_numpy(x_10ch[idx_val])),
-        batch_size=args.batch_size, shuffle=False, pin_memory=(device.type == "cuda"),
+        batch_size=args.batch_size,
+        shuffle=False,
+        pin_memory=pin,
+        num_workers=num_workers,
+        persistent_workers=(num_workers > 0),
     )
     print(f"Dataset loaded: N={n} (train={len(idx_train)}, val={len(idx_val)}, test={len(idx_test)})")
 
@@ -394,15 +418,17 @@ def main():
         start_epoch = ckpt["epoch"] + 1
         print(f"Resumed from {args.resume} at epoch {start_epoch} (best_val={best_val_loss:.4e})")
 
+    exec_model = compile_model(model, "COOAE")
+
     # 3. Training loop
     t_start = time.time()
     for epoch in range(start_epoch, args.epochs + 1):
-        model.train()
+        exec_model.train()
         tr_tot, tr_mm, tr_l1, n_tr = 0.0, 0.0, 0.0, 0
         for (xb,) in train_loader:
             xb = xb.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
-            pred = model(xb)
+            pred = exec_model(xb)
             loss, l_mm, l_l1, _, _ = criterion(pred, xb)
             loss.backward()
             if args.grad_clip > 0:
@@ -416,14 +442,14 @@ def main():
             tr_l1 += l_l1.item() * bs
             n_tr += bs
 
-        model.eval()
+        exec_model.eval()
         va_tot, va_mm, va_l1, n_va = 0.0, 0.0, 0.0, 0
         va_mm_modes = np.zeros(5, dtype=np.float64)
         va_l1_modes = np.zeros(5, dtype=np.float64)
         with torch.no_grad():
             for (xb,) in val_loader:
                 xb = xb.to(device, non_blocking=True)
-                pred = model(xb)
+                pred = exec_model(xb)
                 loss, l_mm, l_l1, mm_m, l1_m = criterion(pred, xb)
                 bs = xb.shape[0]
                 va_tot += loss.item() * bs
