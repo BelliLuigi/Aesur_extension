@@ -189,6 +189,94 @@ class L1LogPhaseMismatchLoss(nn.Module):
         return log_mm + self.l1_weight * l1_term
 
 
+def extract_latents(
+    lat_fn: nn.Module,
+    x_t: torch.Tensor,
+    batch_size: int,
+    device: torch.device,
+) -> np.ndarray:
+    """Extract float64 latent representations (N, d) from a Stage 1 encoder+LM."""
+    lat_fn.eval()
+    zs = []
+    with torch.no_grad():
+        for s in range(0, len(x_t), batch_size):
+            xb = x_t[s:s + batch_size].to(device)
+            zs.append(lat_fn(xb).cpu().numpy().astype(np.float64))
+    return np.concatenate(zs, axis=0)
+
+
+def prune_decoder_svd(
+    decoder: nn.Module,
+    z_train: np.ndarray,
+    prune_rank: int | None = None,
+    prune_sv_tol: float | None = None,
+) -> tuple[nn.Module, dict]:
+    """Prune & whiten an IRMAE decoder bottleneck via train-only SVD folded into decoder.zD.
+
+    Fits PCA/SVD on centered z_train (N, d):
+        z_train - mu_z = U diag(S) V^T,   sigma = S / sqrt(N)
+    Keeps top-r modes and replaces decoder.zD: Linear(d, n) -> Linear(r, n) with:
+        W_new = W_old @ V_r @ diag(sigma_r),   b_new = b_old + W_old @ mu_z
+    so the new r-dim latent target u = (z - mu_z) @ V_r / sigma_r is zero-mean,
+    unit-variance, and mathematically identical to passing z_hat through decoder.zD.
+    """
+    z_train = np.asarray(z_train, dtype=np.float64)
+    n_samples, orig_dim = z_train.shape
+    mu_z = z_train.mean(axis=0)
+    zc = z_train - mu_z[None, :]
+    _, s_vals, vt = np.linalg.svd(zc, full_matrices=False)
+    sigma = s_vals / np.sqrt(max(n_samples, 1))
+    sv_ratio = sigma / max(float(sigma[0]), 1e-30)
+
+    if prune_rank is not None:
+        r = int(prune_rank)
+        if r < 1 or r > orig_dim:
+            raise ValueError(f"--prune_rank={r} out of valid range [1, {orig_dim}]")
+    elif prune_sv_tol is not None:
+        r = max(1, int(np.sum(sv_ratio > float(prune_sv_tol))))
+    else:
+        raise ValueError("prune_decoder_svd requires either prune_rank or prune_sv_tol.")
+
+    v_r = vt[:r].T  # (d, r)
+    sigma_r = np.maximum(sigma[:r], 1e-12)  # (r,)
+
+    old_layer = decoder.zD
+    device = old_layer.weight.device
+    dtype = old_layer.weight.dtype
+    w_old = old_layer.weight.detach().to(torch.float64).cpu().numpy()  # (n, d)
+    b_old = old_layer.bias.detach().to(torch.float64).cpu().numpy()    # (n,)
+
+    w_new = (w_old @ v_r) * sigma_r[None, :]  # (n, r)
+    b_new = b_old + (w_old @ mu_z)            # (n,)
+
+    new_layer = nn.Linear(r, old_layer.out_features, bias=True, device=device, dtype=dtype)
+    with torch.no_grad():
+        new_layer.weight.copy_(torch.from_numpy(w_new).to(device=device, dtype=dtype))
+        new_layer.bias.copy_(torch.from_numpy(b_new).to(device=device, dtype=dtype))
+    decoder.zD = new_layer
+
+    var_total = float(np.sum(sigma ** 2))
+    var_kept = float(np.sum(sigma[:r] ** 2))
+    explained_var = var_kept / max(var_total, 1e-30)
+
+    info = {
+        "orig_dim": orig_dim,
+        "pruned_dim": r,
+        "mu_z": mu_z,
+        "v_r": v_r,
+        "sigma_r": sigma_r,
+        "sv_ratio": sv_ratio,
+        "explained_var": explained_var,
+        "discarded_sv_ratio_max": float(sv_ratio[r]) if r < orig_dim else 0.0,
+    }
+    return decoder, info
+
+
+def project_latents_svd(z: np.ndarray, svd_info: dict) -> np.ndarray:
+    """Project raw Stage 1 latents (N, d) into the pruned whitened basis (N, r)."""
+    return ((np.asarray(z, dtype=np.float64) - svd_info["mu_z"][None, :]) @ svd_info["v_r"]) / svd_info["sigma_r"][None, :]
+
+
 def compile_model(model: nn.Module, label: str) -> nn.Module:
     if sys.version_info >= (3, 13):
         print(f"Notice: torch.compile not supported on Python 3.13+; running {label} eager.")

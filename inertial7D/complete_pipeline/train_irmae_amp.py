@@ -10,18 +10,13 @@ Key design choices grounded in IRMAE_Full_Diagnostic.ipynb:
   2. Representation: Raw physical amplitude A(t) = |h(t)| (already well-scaled ~0.08-0.49
      across inspiral/merger; avoids amplifying zero-energy ringdown tail and stays directly
      compatible with existing Stage 2/3 scripts).
-  3. Loss: RelativeAmplitudeRMSLoss = mean_i sqrt(sum(dA^2) / sum(A^2) + rms_eps).
-     - Empirically beat both L1Loss (2x median, 5x-6x tail) and LogRelativeAmplitudeMSELoss
-       (3x-4x tail) in controlled Narrow IRMAE CPU tests.
-     - Matches exact L2 time-weighting (cuts Merger mismatch share from 55% -> 35%) and
-       1/||A||_2 scaling without abandoning hard high-q waveforms.
+  3. Loss: L1LogAmplitudeMismatchLoss = mean_i log(MM_amp_i + log_eps) + l1_weight * SmoothL1(A_pred - A_true).
   4. Optimization: Single SOAP optimizer (default wd=0.0 since amplitude does not overfit),
      50-epoch linear LR warmup + CosineAnnealingLR + gradient clipping (max_norm=1.0).
 
 Intended Log-Mismatch + SmoothL1 Training Run:
   python inertial7D/complete_pipeline/train_irmae_amp.py \\
     --title irmae_amp_l4_mml1 \\
-    --loss l1mm \\
     --l1_weight 10.0 --l1_mode weighted --l1_beta 1e-5 --log_eps 1e-11 \\
     --latent_dim 128 --ae_neurons 192 --lm_layers 4 \\
     --batch_size 512 --epochs 3000 --lr 1e-3 --min_lr 1e-7 --weight_decay 0.0
@@ -50,7 +45,6 @@ from utils_inertial7d import (
     PRECONDITION_FREQ,
     SOAP_EPS,
     L1LogAmplitudeMismatchLoss,
-    RelativeAmplitudeRMSLoss,
     TasosOverlapTorch,
     compile_model,
     configure_precision,
@@ -63,7 +57,7 @@ plt.rcParams["ps.fonttype"] = 42
 
 def parse_args():
     p = argparse.ArgumentParser(
-        description="Amplitude-Only Narrow IRMAE Stage 1 (z=128, n=192, RelativeAmplitudeRMSLoss, SOAP, f64)"
+        description="Amplitude-Only Narrow IRMAE Stage 1 (z=128, n=192, L1LogAmplitudeMismatchLoss, SOAP, f64)"
     )
     p.add_argument("--title", type=str, default=None, help="Run prefix for checkpoints and plots")
     p.add_argument("--dataset", type=str, default="datasets/NRSur7dq4v2_dataset.hdf")
@@ -86,17 +80,13 @@ def parse_args():
     p.add_argument("--weight_decay", type=float, default=0.0, help="Weight decay on encoder/decoder (default: 0.0; amplitude does not overfit)")
     p.add_argument("--grad_clip", type=float, default=1.0, help="Global gradient norm clip; <=0 disables (default: 1.0)")
 
-    # Loss & numerical floors
-    p.add_argument("--loss", type=str, default="rel_rms", choices=["rel_rms", "l1mm"],
-                   help="Loss function: 'rel_rms' (default) or 'l1mm' (log amplitude mismatch + SmoothL1)")
-    p.add_argument("--rms_eps", type=float, default=1e-12, help="Floor eps inside sqrt(rel_amp_mse + eps) (default: 1e-12)")
-    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term when --loss=l1mm (default: 10.0)")
+    # Loss & numerical floors (L1LogAmplitudeMismatchLoss)
+    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term (default: 10.0)")
     p.add_argument("--l1_mode", type=str, default="weighted", choices=["weighted", "unweighted"],
-                   help="Time weighting for L1 term when --loss=l1mm: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
-    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta when --loss=l1mm; 0.0 = exact L1 (default: 1e-5)")
-    p.add_argument("--log_eps", type=float, default=1e-11, help="Floor eps inside log(MM_amp + eps) when --loss=l1mm (default: 1e-11)")
+                   help="Time weighting for L1 term: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
+    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta; 0.0 = exact L1 (default: 1e-5)")
+    p.add_argument("--log_eps", type=float, default=1e-11, help="Floor eps inside log(MM_amp + eps) (default: 1e-11)")
     p.add_argument("--overlap_eps", type=float, default=1e-30, help="eps for TasosOverlapTorch evaluation (default: 1e-30)")
-    p.add_argument("--no_compile", action="store_true", help="Disable torch.compile")
     return p.parse_args()
 
 
@@ -281,7 +271,7 @@ def evaluate_amp_model(
     }
 
 
-def save_amp_report_pdf(pdf_path: str, diag_test: dict, mm_train: np.ndarray, tr_hist, va_hist, lr_hist, title: str, loss_type: str = "rel_rms"):
+def save_amp_report_pdf(pdf_path: str, diag_test: dict, mm_train: np.ndarray, tr_hist, va_hist, lr_hist, title: str):
     os.makedirs(os.path.dirname(pdf_path) or ".", exist_ok=True)
     mm_te = diag_test["mm"]
 
@@ -365,14 +355,9 @@ def save_amp_report_pdf(pdf_path: str, diag_test: dict, mm_train: np.ndarray, tr
         ep = np.arange(1, len(tr_hist) + 1)
         tr_arr, va_arr = np.asarray(tr_hist, dtype=np.float64), np.asarray(va_hist, dtype=np.float64)
         fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.6))
-        if loss_type == "l1mm":
-            axes[0].plot(ep, tr_arr, color="#1f77b4", lw=1.4, label="Train L1+LogMM")
-            axes[0].plot(ep, va_arr, color="#d62728", lw=1.4, label="Val L1+LogMM")
-            axes[0].set_ylabel("L1LogAmplitudeMismatchLoss")
-        else:
-            axes[0].semilogy(ep, tr_arr, color="#1f77b4", lw=1.4, label="Train RelRMS")
-            axes[0].semilogy(ep, va_arr, color="#d62728", lw=1.4, label="Val RelRMS")
-            axes[0].set_ylabel("RelativeAmplitudeRMSLoss")
+        axes[0].plot(ep, tr_arr, color="#1f77b4", lw=1.4, label="Train L1+LogMM")
+        axes[0].plot(ep, va_arr, color="#d62728", lw=1.4, label="Val L1+LogMM")
+        axes[0].set_ylabel("L1LogAmplitudeMismatchLoss")
         ax_lr = axes[0].twinx()
         ax_lr.semilogy(ep, lr_hist, color="black", ls="--", lw=1.0, alpha=0.7, label="LR")
         axes[0].set_xlabel("Epoch")
@@ -381,19 +366,11 @@ def save_amp_report_pdf(pdf_path: str, diag_test: dict, mm_train: np.ndarray, tr
         lns = axes[0].get_lines() + ax_lr.get_lines()
         axes[0].legend(lns, [l.get_label() for l in lns], loc="upper right", fontsize=8)
 
-        if loss_type == "l1mm":
-            axes[1].plot(ep, va_arr - tr_arr, color="#9467bd", lw=1.4, label="Val - Train Gap")
-            axes[1].axhline(0.0, color="black", ls="--", lw=1.2)
-            axes[1].set_xlabel("Epoch"); axes[1].set_ylabel("Val - Train Loss")
-            axes[1].set_title("Generalization Gap (L1+LogMM)", fontweight="bold")
-            axes[1].grid(True, ls="--", alpha=0.3); axes[1].legend(fontsize=8)
-        else:
-            axes[1].semilogy(ep, 0.5 * tr_arr ** 2, color="#1f77b4", lw=1.4, label="Train ≈ 0.5 * RelRMS^2")
-            axes[1].semilogy(ep, 0.5 * va_arr ** 2, color="#d62728", lw=1.4, label="Val ≈ 0.5 * RelRMS^2")
-            axes[1].axhline(1e-7, color="black", ls="--", lw=1.4, label="Target: 1e-7")
-            axes[1].set_xlabel("Epoch"); axes[1].set_ylabel("0.5 * RelRMS^2 ≈ Amp Mismatch")
-            axes[1].set_title("Implied Amplitude Mismatch & Overfitting Gap", fontweight="bold")
-            axes[1].grid(True, which="both", ls="--", alpha=0.3); axes[1].legend(fontsize=8)
+        axes[1].plot(ep, va_arr - tr_arr, color="#9467bd", lw=1.4, label="Val - Train Gap")
+        axes[1].axhline(0.0, color="black", ls="--", lw=1.2)
+        axes[1].set_xlabel("Epoch"); axes[1].set_ylabel("Val - Train Loss")
+        axes[1].set_title("Generalization Gap (L1+LogMM)", fontweight="bold")
+        axes[1].grid(True, ls="--", alpha=0.3); axes[1].legend(fontsize=8)
         fig.suptitle(f"Training Curves — {title}", fontweight="bold")
         fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
 
@@ -437,19 +414,14 @@ def main():
     print(f"Model: Narrow IRMAE Amp (n={args.ae_neurons}, z={args.latent_dim}, lm_layers={args.lm_layers}) | "
           f"total={n_total_params:,} params (lm={n_lm_params:,})")
 
-    if args.loss == "l1mm":
-        loss_fn = L1LogAmplitudeMismatchLoss(
-            l1_weight=args.l1_weight,
-            l1_mode=args.l1_mode,
-            l1_beta=args.l1_beta,
-            log_eps=args.log_eps,
-        ).to(device=device)
-        loss_name = "L1LogAmplitudeMismatchLoss"
-        print(f"Loss: {loss_name} (l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={args.log_eps})")
-    else:
-        loss_fn = RelativeAmplitudeRMSLoss(rms_eps=args.rms_eps).to(device=device)
-        loss_name = "RelativeAmplitudeRMSLoss"
-        print(f"Loss: {loss_name} (rms_eps={args.rms_eps})")
+    loss_fn = L1LogAmplitudeMismatchLoss(
+        l1_weight=args.l1_weight,
+        l1_mode=args.l1_mode,
+        l1_beta=args.l1_beta,
+        log_eps=args.log_eps,
+    ).to(device=device)
+    loss_name = "L1LogAmplitudeMismatchLoss"
+    print(f"Loss: {loss_name} (l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={args.log_eps})")
 
     pin = torch.cuda.is_available()
     tr_loader = DataLoader(
@@ -461,7 +433,7 @@ def main():
         batch_size=args.val_batch_size, shuffle=False, pin_memory=pin,
     )
 
-    exec_model = ae_amp if args.no_compile else compile_model(ae_amp, "Narrow_IRMAE_Amp")
+    exec_model = compile_model(ae_amp, "Narrow_IRMAE_Amp")
 
     # Single SOAP optimizer
     param_groups = [
@@ -528,13 +500,12 @@ def main():
             best_state = {k: v.detach().cpu().clone() for k, v in ae_amp.state_dict().items()}
 
         if epoch == 1 or epoch % log_every == 0 or epoch == args.epochs:
-            gap_ratio = va_loss / max(tr_loss, 1e-30)
             print(
-                f"  Epoch {epoch:4d}/{args.epochs} | train={tr_loss:.4e} (≈MM {0.5*tr_loss**2:.2e}) | "
-                f"val={va_loss:.4e} (≈MM {0.5*va_loss**2:.2e}) | gap={gap_ratio:.2f}x | lr={cur_lr:.2e}"
+                f"  Epoch {epoch:4d}/{args.epochs} | train={tr_loss:+.4f} | "
+                f"val={va_loss:+.4f} | gap={va_loss - tr_loss:+.4f} | lr={cur_lr:.2e}"
             )
 
-    print(f"--- Finished in {time.time() - t0:.1f}s (best val={best_val:.4e}, ≈MM {0.5*best_val**2:.2e}) ---")
+    print(f"--- Finished in {time.time() - t0:.1f}s (best val={best_val:+.4f}) ---")
 
     if best_state is not None:
         ae_amp.load_state_dict(best_state)
@@ -589,8 +560,7 @@ def main():
         "weight_decay": args.weight_decay,
         "grad_clip": args.grad_clip,
         "loss": loss_name,
-        "loss_type": args.loss,
-        "rms_eps": args.rms_eps,
+        "loss_type": "l1mm",
         "l1_weight": args.l1_weight,
         "l1_mode": args.l1_mode,
         "l1_beta": args.l1_beta,
@@ -605,7 +575,7 @@ def main():
         "val_loss": va_hist,
         "lr": lr_hist,
     }).to_csv(csv_path, index=False)
-    save_amp_report_pdf(pdf_path, diag_test, mm_tr, tr_hist, va_hist, lr_hist, title, loss_type=args.loss)
+    save_amp_report_pdf(pdf_path, diag_test, mm_tr, tr_hist, va_hist, lr_hist, title)
 
     print("\nSaved Amplitude-Only IRMAE artifacts:")
     print(f"  - {ckpt_path}")

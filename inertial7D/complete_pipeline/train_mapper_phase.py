@@ -4,7 +4,7 @@ Phase-Only Stage 2 Parameter-to-Waveform Mapper Training (float64).
 
 Trains a Residual MLP mapper (7 -> 384 x 4 -> z, residual skips across the 4
 central layers, NO latent matrices) on top of a pretrained Stage 1 phase
-autoencoder decoder (wirmae, irmae, or irmae_l1):
+Narrow IRMAE decoder:
 
   Phase 2a (Frozen Decoder):
     - Trains ResMapper only with pretrained decoder frozen.
@@ -17,13 +17,13 @@ Inputs:
   - 7 physical parameters standardized on train split only (zero mean, unit std).
 Target & Loss:
   - Direct standardized unwrapped phase phi(t) using Stage 1's (mu_ph, sd_ph)
-    with LogWeightedPhaseMSELoss (default) or L1LogPhaseMismatchLoss (--loss l1mm).
+    with L1LogPhaseMismatchLoss (l1mm).
 
 Intended Log-Mismatch + SmoothL1 Training Run:
   python inertial7D/complete_pipeline/train_mapper_phase.py \\
     --title mapper_phase_irmae_mml1 \\
-    --stage1_ckpt model_weights/irmae_l4_ph_mml1_phase_irmae_best.pt --ae_type irmae \\
-    --loss l1mm --l1_weight 10.0 --l1_mode weighted --l1_beta 1e-5 --log_eps 1e-11 \\
+    --stage1_ckpt model_weights/irmae_l4_ph_mml1_phase_irmae_best.pt \\
+    --l1_weight 10.0 --l1_mode weighted --l1_beta 1e-5 --log_eps 1e-11 \\
     --frozen_epochs 1500 --unfrozen_epochs 3000 --batch_size 512 --weight_decay 1e-5
 """
 
@@ -47,24 +47,21 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset, random_split
 
 from models_mlp import (
-    WLM,
     LinearMatrices,
     NarrowDecoder,
     NarrowEncoder,
     ResFull,
-    WideDecoder,
-    WideEncoder,
     irmae,
-    wirmae,
 )
 from utils_inertial7d import (
     PRECONDITION_FREQ,
     SOAP_EPS,
     L1LogPhaseMismatchLoss,
-    LogWeightedPhaseMSELoss,
     TasosOverlapTorch,
     compile_model,
     configure_precision,
+    project_latents_svd,
+    prune_decoder_svd,
     wave_to_phase,
 )
 
@@ -78,14 +75,6 @@ def parse_args():
     )
     p.add_argument("--title", type=str, default=None, help="Run prefix for checkpoints and plots")
     p.add_argument("--stage1_ckpt", type=str, required=True, help="Path to Stage 1 phase AE checkpoint (.pt)")
-    p.add_argument(
-        "--ae_type",
-        type=str,
-        required=True,
-        choices=["wirmae", "irmae", "irmae_l1"],
-        help="Stage 1 AE type: 'wirmae' (wide), 'irmae' (narrow + LM), or 'irmae_l1' (narrow l=0 + L1)",
-    )
-    
     p.add_argument("--dataset", type=str, default=None, help="Dataset HDF5 (default: from Stage 1 ckpt)")
     p.add_argument("--norm_path", type=str, default=None, help="Phase norm .npz path (default: from Stage 1 ckpt)")
     p.add_argument("--max_samples", type=int, default=None, help="Optional cap on loaded samples")
@@ -95,6 +84,8 @@ def parse_args():
     # ResMapper architecture (no latent matrices)
     p.add_argument("--mapper_width", type=int, default=384, help="ResMapper hidden width (default: 384)")
     p.add_argument("--mapper_layers", type=int, default=4, help="Number of central residual layers (default: 4)")
+    p.add_argument("--prune_rank", type=int, default=None, help="Optional SVD bottleneck rank r to keep (folds PCA+whitening into decoder.zD)")
+    p.add_argument("--prune_sv_tol", type=float, default=None, help="Optional SVD singular-value threshold sigma_k/sigma_0 > tol (ignored if --prune_rank is set)")
 
     # Batch sizes
     p.add_argument("--batch_size", type=int, default=512, help="Training batch size (default: 512)")
@@ -128,60 +119,33 @@ def parse_args():
     )
     p.add_argument("--grad_clip", type=float, default=1.0, help="Global gradient norm clip; <=0 disables (default: 1.0)")
 
-    # Loss & numerical floors
-    p.add_argument("--loss", type=str, default="log_mse", choices=["log_mse", "l1mm"],
-                   help="Loss function: 'log_mse' (default) or 'l1mm' (exact log phase mismatch + SmoothL1)")
-    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term when --loss=l1mm (default: 10.0)")
+    # Loss & numerical floors (L1LogPhaseMismatchLoss)
+    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term (default: 10.0)")
     p.add_argument("--l1_mode", type=str, default="weighted", choices=["weighted", "unweighted"],
-                   help="Time weighting for L1 term when --loss=l1mm: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
-    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta in rad when --loss=l1mm; 0.0 = exact |dphi| (default: 1e-5)")
+                   help="Time weighting for L1 term: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
+    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta in rad; 0.0 = exact |dphi| (default: 1e-5)")
     p.add_argument("--log_eps", type=float, default=None, help="Override log_eps (default: from S1 ckpt or 1e-11)")
     p.add_argument("--overlap_eps", type=float, default=1e-30, help="eps for TasosOverlapTorch evaluation (default: 1e-30)")
-    p.add_argument("--no_compile", action="store_true", help="Disable torch.compile")
     return p.parse_args()
 
 
-# Loss classes (LogWeightedPhaseMSELoss, L1LogPhaseMismatchLoss) imported from utils_inertial7d
+# Loss class (L1LogPhaseMismatchLoss) imported from utils_inertial7d
 
 
 # ---------------------------------------------------------------------------
-# Stage 1 AE Loader (extracts decoder cleanly; validates --ae_type)
+# Stage 1 AE Loader (Narrow IRMAE; extracts decoder cleanly)
 # ---------------------------------------------------------------------------
-def load_stage1_phase_ae(ckpt: dict, ae_type: str, device: torch.device, dtype: torch.dtype):
-    arch = str(ckpt.get("arch", ""))
-    expected_prefix = {
-        "wirmae": "wirmae_phase_direct",
-        "irmae": "irmae_phase_direct",
-        "irmae_l1": "irmae_phase_direct_l1",
-    }[ae_type]
-
-    if ae_type == "wirmae" and not arch.startswith("wirmae"):
-        raise ValueError(f"--ae_type=wirmae does not match checkpoint arch='{arch}'")
-    if ae_type == "irmae" and (arch.startswith("wirmae") or arch.endswith("_l1")):
-        raise ValueError(f"--ae_type=irmae does not match checkpoint arch='{arch}'")
-    if ae_type == "irmae_l1" and not arch.endswith("_l1"):
-        raise ValueError(f"--ae_type=irmae_l1 does not match checkpoint arch='{arch}' (expected '{expected_prefix}')")
-
+def load_stage1_phase_ae(ckpt: dict, device: torch.device, dtype: torch.dtype):
     sample_len = int(ckpt["sample_len"])
     latent_dim = int(ckpt["latent_dim"])
-    lm_layers = int(ckpt.get("lm_layers", 0 if ae_type == "irmae_l1" else 4))
+    lm_layers = int(ckpt.get("lm_layers", 4))
+    ae_neurons = int(ckpt["ae_neurons"])
 
-    if ae_type == "wirmae":
-        ae = wirmae(
-            WideEncoder(sample_len, latent_dim),
-            WLM(latent_dim, lm_layers),
-            WideDecoder(sample_len, latent_dim),
-        ).to(device=device, dtype=dtype)
-        ae_neurons = None
-    else:
-        ae_neurons = int(ckpt["ae_neurons"])
-        if ae_type == "irmae_l1":
-            lm_layers = 0
-        ae = irmae(
-            NarrowEncoder(sample_len, latent_dim, n=ae_neurons),
-            LinearMatrices(latent_dim, lm_layers),
-            NarrowDecoder(sample_len, latent_dim, n=ae_neurons),
-        ).to(device=device, dtype=dtype)
+    ae = irmae(
+        NarrowEncoder(sample_len, latent_dim, n=ae_neurons),
+        LinearMatrices(latent_dim, lm_layers),
+        NarrowDecoder(sample_len, latent_dim, n=ae_neurons),
+    ).to(device=device, dtype=dtype)
 
     state_key = "ae_phase" if "ae_phase" in ckpt else "model"
     ae.load_state_dict(ckpt[state_key])
@@ -346,7 +310,7 @@ def run_phase(
     exec_model: nn.Module,
     optimizer: torch.optim.Optimizer,
     base_lr_scales: list[float],
-    loss_fn: LogWeightedPhaseMSELoss,
+    loss_fn: L1LogPhaseMismatchLoss,
     tr_loader: DataLoader,
     va_loader: DataLoader,
     epochs: int,
@@ -439,7 +403,7 @@ def run_phase(
 def evaluate_phase_predictor(
     pred_fn: nn.Module,
     lat_fn: nn.Module,
-    loss_fn: LogWeightedPhaseMSELoss,
+    loss_fn: L1LogPhaseMismatchLoss,
     x_in_t: torch.Tensor,
     ph_true_t: torch.Tensor,
     ampl_t: torch.Tensor,
@@ -522,7 +486,6 @@ def save_phase_mapper_pdf(
     hist_2a: tuple,
     hist_2b: tuple,
     title: str,
-    loss_type: str = "log_mse",
 ):
     os.makedirs(os.path.dirname(pdf_path) or ".", exist_ok=True)
     mm_s1 = diag_s1["mm"]
@@ -639,23 +602,13 @@ def save_phase_mapper_pdf(
             lns = axes[0].get_lines() + ax_lr.get_lines()
             axes[0].legend(lns, [l.get_label() for l in lns], loc="upper right", fontsize=7.5)
 
-            if loss_type == "l1mm":
-                axes[1].plot(ep, va_all - tr_all, color="#9467bd", lw=1.3, label="Val - Train Gap")
-                if 0 < split_ep < len(ep):
-                    axes[1].axvline(split_ep, color="purple", ls=":", lw=1.4, label="Unfreeze Decoder")
-                axes[1].axhline(0.0, color="black", ls="--", lw=1.2)
-                axes[1].set_xlabel("Cumulative Epoch"); axes[1].set_ylabel("Val - Train Loss")
-                axes[1].set_title("Generalization Gap (L1+LogMM)", fontweight="bold")
-                axes[1].grid(True, ls="--", alpha=0.3); axes[1].legend(fontsize=7.5)
-            else:
-                axes[1].semilogy(ep, np.exp(tr_all), color="#1f77b4", lw=1.3, label="Train geom-mean MM")
-                axes[1].semilogy(ep, np.exp(va_all), color="#d62728", lw=1.3, label="Val geom-mean MM")
-                if 0 < split_ep < len(ep):
-                    axes[1].axvline(split_ep, color="purple", ls=":", lw=1.4, label="Unfreeze Decoder")
-                axes[1].axhline(1e-7, color="black", ls="--", lw=1.3, label="Target: 1e-7")
-                axes[1].set_xlabel("Cumulative Epoch"); axes[1].set_ylabel("exp(loss) ≈ Geom-Mean Phase Mismatch")
-                axes[1].set_title("Implied Phase Mismatch & Overfit Gap", fontweight="bold")
-                axes[1].grid(True, which="both", ls="--", alpha=0.3); axes[1].legend(fontsize=7.5)
+            axes[1].plot(ep, va_all - tr_all, color="#9467bd", lw=1.3, label="Val - Train Gap")
+            if 0 < split_ep < len(ep):
+                axes[1].axvline(split_ep, color="purple", ls=":", lw=1.4, label="Unfreeze Decoder")
+            axes[1].axhline(0.0, color="black", ls="--", lw=1.2)
+            axes[1].set_xlabel("Cumulative Epoch"); axes[1].set_ylabel("Val - Train Loss")
+            axes[1].set_title("Generalization Gap (L1+LogMM)", fontweight="bold")
+            axes[1].grid(True, ls="--", alpha=0.3); axes[1].legend(fontsize=7.5)
         fig.suptitle(f"Training Curves — {title}", fontweight="bold")
         fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
 
@@ -686,10 +639,10 @@ def main():
     log_eps = float(args.log_eps if args.log_eps is not None else ckpt.get("log_eps", 1e-11))
     dec_wd = float(args.decoder_weight_decay if args.decoder_weight_decay is not None else args.weight_decay)
 
-    ae_phase, sample_len, latent_dim, ae_neurons, lm_layers = load_stage1_phase_ae(ckpt, args.ae_type, device, dtype)
+    ae_phase, sample_len, latent_dim, ae_neurons, lm_layers = load_stage1_phase_ae(ckpt, device, dtype)
 
     s1_title = ckpt.get("title", "stage1")
-    title = args.title or f"{s1_title}_resmap_{args.ae_type}_w{args.mapper_width}x{args.mapper_layers}_{datetime.now().strftime('%Y%m%d_%H%M')}"
+    title = args.title or f"{s1_title}_resmap_irmae_w{args.mapper_width}x{args.mapper_layers}_{datetime.now().strftime('%Y%m%d_%H%M')}"
     os.makedirs("model_weights", exist_ok=True)
     os.makedirs("runs", exist_ok=True)
 
@@ -709,21 +662,16 @@ def main():
 
     mu_ph_t = torch.from_numpy(data["mu_ph"]).to(device=device, dtype=dtype)
     sd_ph_t = torch.from_numpy(data["sd_ph"]).to(device=device, dtype=dtype)
-    if args.loss == "l1mm":
-        loss_fn = L1LogPhaseMismatchLoss(
-            mu_ph_t,
-            sd_ph_t,
-            l1_weight=args.l1_weight,
-            l1_mode=args.l1_mode,
-            l1_beta=args.l1_beta,
-            log_eps=log_eps,
-        ).to(device=device)
-        loss_name = "L1LogPhaseMismatchLoss"
-        print(f"Loss: {loss_name} (l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={log_eps})")
-    else:
-        loss_fn = LogWeightedPhaseMSELoss(mu_ph_t, sd_ph_t, log_eps=log_eps).to(device=device)
-        loss_name = "LogWeightedPhaseMSELoss"
-        print(f"Loss: {loss_name} (log_eps={log_eps})")
+    loss_fn = L1LogPhaseMismatchLoss(
+        mu_ph_t,
+        sd_ph_t,
+        l1_weight=args.l1_weight,
+        l1_mode=args.l1_mode,
+        l1_beta=args.l1_beta,
+        log_eps=log_eps,
+    ).to(device=device)
+    loss_name = "L1LogPhaseMismatchLoss"
+    print(f"Loss: {loss_name} (l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={log_eps})")
 
     # Stage 1 AE baseline evaluation on test set (also extracts z_true for latent R^2 alignment)
     s1_lat_fn = nn.Sequential(ae_phase.e, ae_phase.lm).eval()
@@ -736,6 +684,37 @@ def main():
 
     # Extract decoder ONLY (no encoder, no latent matrices)
     decoder = copy.deepcopy(ae_phase.d).to(device=device, dtype=dtype)
+    orig_latent_dim = latent_dim
+    svd_info = None
+    if args.prune_rank is not None or args.prune_sv_tol is not None:
+        z_train_chunks = []
+        s1_lat_fn.eval()
+        with torch.no_grad():
+            for s in range(0, len(train_idx), args.val_batch_size):
+                ph_b = phase_t[train_idx[s:s + args.val_batch_size]].to(device)
+                x_b = (ph_b - mu_ph_t) / sd_ph_t
+                x_b[:, 0] = 0.0
+                z_train_chunks.append(s1_lat_fn(x_b).cpu().numpy().astype(np.float64))
+        z_train = np.concatenate(z_train_chunks, axis=0)
+        decoder, svd_info = prune_decoder_svd(
+            decoder, z_train, prune_rank=args.prune_rank, prune_sv_tol=args.prune_sv_tol
+        )
+        latent_dim = svd_info["pruned_dim"]
+        u_test = project_latents_svd(diag_s1["z"], svd_info)
+        u_test_t = torch.from_numpy(u_test).to(dtype=dtype)
+        diag_s1_pruned = evaluate_phase_predictor(
+            decoder, nn.Identity(), loss_fn,
+            u_test_t, phase_t[test_idx], ampl_t[test_idx], data["h_test_true"],
+            args.val_batch_size, device, args.overlap_eps,
+        )
+        print(
+            f"[SVD Pruning] latent_dim {orig_latent_dim} -> {latent_dim} | "
+            f"explained_var={svd_info['explained_var']:.10f} | "
+            f"max_discarded_sv/s0={svd_info['discarded_sv_ratio_max']:.2e}"
+        )
+        print_mm_summary(f"Stage 1 Pruned (z={latent_dim})", diag_s1_pruned["mm"])
+        diag_s1 = diag_s1_pruned
+
     del ae_phase, s1_lat_fn
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -752,7 +731,7 @@ def main():
     n_map_params = sum(p.numel() for p in model.mapper.parameters())
     n_dec_params = sum(p.numel() for p in model.decoder.parameters())
     print(
-        f"Model: ResFull(ae_type={args.ae_type}, NO latent matrices) | "
+        f"Model: ResFull(irmae, NO latent matrices) | "
         f"ResMapper({n_labels}->{args.mapper_width}x{args.mapper_layers}->{latent_dim}): {n_map_params:,} params | "
         f"Decoder: {n_dec_params:,} params | Total: {n_map_params + n_dec_params:,} params"
     )
@@ -770,7 +749,7 @@ def main():
     meta_base = {
         "title": title,
         "branch": "phase",
-        "ae_type": args.ae_type,
+        "ae_type": "irmae",
         "stage1_ckpt": args.stage1_ckpt,
         "stage1_arch": ckpt.get("arch"),
         "dataset": dataset_path,
@@ -780,6 +759,10 @@ def main():
         "sample_len": sample_len,
         "labels": n_labels,
         "latent_dim": latent_dim,
+        "stage1_latent_dim": orig_latent_dim,
+        "pruned_svd": svd_info is not None,
+        "prune_rank": args.prune_rank,
+        "prune_sv_tol": args.prune_sv_tol,
         "ae_neurons": ae_neurons,
         "lm_layers_stage1": lm_layers,
         "has_latent_matrices": False,
@@ -792,7 +775,7 @@ def main():
         "decoder_weight_decay": dec_wd,
         "grad_clip": args.grad_clip,
         "loss": loss_name,
-        "loss_type": args.loss,
+        "loss_type": "l1mm",
         "l1_weight": args.l1_weight,
         "l1_mode": args.l1_mode,
         "l1_beta": args.l1_beta,
@@ -808,7 +791,7 @@ def main():
     # Phase 2a: Frozen Decoder (Mapper Only)
     # ------------------------------------------------------------------
     model.set_decoder_trainable(False)
-    exec_2a = model if args.no_compile else compile_model(model, "Phase_Mapper_2a_Frozen")
+    exec_2a = compile_model(model, "Phase_Mapper_2a_Frozen")
     opt_2a = opt_add.SOAP(
         [{"params": list(model.mapper.parameters()), "weight_decay": args.weight_decay}],
         lr=args.lr_frozen,
@@ -854,7 +837,7 @@ def main():
     # Phase 2b: Unfrozen Decoder (Joint Mapper + Decoder Fine-Tuning)
     # ------------------------------------------------------------------
     model.set_decoder_trainable(True)
-    exec_2b = model if args.no_compile else compile_model(model, "Phase_Mapper_2b_Unfrozen")
+    exec_2b = compile_model(model, "Phase_Mapper_2b_Unfrozen")
     opt_2b = opt_add.SOAP(
         [
             {"params": list(model.mapper.parameters()), "weight_decay": args.weight_decay},
@@ -932,7 +915,7 @@ def main():
         rows.append({"phase": "2b_unfrozen", "epoch": i, "cum_epoch": offset + i, "train_loss": tr, "val_loss": va, "lr": lr})
     pd.DataFrame(rows).to_csv(csv_path, index=False)
 
-    save_phase_mapper_pdf(pdf_path, diag_s1, diag_2a, diag_2b, mm_tr, (tr_2a, va_2a, lr_2a), (tr_2b, va_2b, lr_2b), title, loss_type=args.loss)
+    save_phase_mapper_pdf(pdf_path, diag_s1, diag_2a, diag_2b, mm_tr, (tr_2a, va_2a, lr_2a), (tr_2b, va_2b, lr_2b), title)
 
     print("\nSaved Stage 2 Phase Mapper artifacts:")
     print(f"  - {ckpt_2a_path}")

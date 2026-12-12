@@ -109,7 +109,6 @@ def parse_args():
     p.add_argument("--weight_decay", type=float, default=1e-4, help="Weight decay on encoder/decoder (default: 1e-4)")
     p.add_argument("--grad_clip", type=float, default=1.0, help="Global gradient norm clip; <=0 disables (default: 1.0)")
     p.add_argument("--input_noise", type=float, default=0.0, help="Optional Gaussian jitter std on normalized phase input (default: 0.0)")
-    p.add_argument("--no_compile", action="store_true", help="Disable torch.compile")
     return p.parse_args()
 
 
@@ -610,7 +609,7 @@ def main():
         batch_size=args.val_batch_size, shuffle=False, pin_memory=pin,
     )
 
-    exec_model = ae_phase if args.no_compile else compile_model(ae_phase, "Narrow_IRMAE_Phase_L1MM")
+    exec_model = compile_model(ae_phase, "Narrow_IRMAE_Phase_L1MM")
 
     # Single SOAP optimizer (weight decay on encoder/decoder, 0 on bias-free IRMAE linear matrices)
     param_groups = [

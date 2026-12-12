@@ -4,7 +4,7 @@ Amplitude-Only Stage 2 Parameter-to-Waveform Mapper Training (float64).
 
 Trains a Residual MLP mapper (7 -> 384 x 4 -> z, residual skips across the 4
 central layers, NO latent matrices) on top of a pretrained Stage 1 amplitude
-autoencoder decoder (wirmae, irmae, or irmae_l1):
+Narrow IRMAE decoder:
 
   Phase 2a (Frozen Decoder):
     - Trains ResMapper only with pretrained decoder frozen.
@@ -16,14 +16,13 @@ autoencoder decoder (wirmae, irmae, or irmae_l1):
 Inputs:
   - 7 physical parameters standardized on train split only (zero mean, unit std).
 Target & Loss:
-  - Raw physical amplitude A(t) = |h(t)| with RelativeAmplitudeRMSLoss (default)
-    or L1LogAmplitudeMismatchLoss (--loss l1mm).
+  - Raw physical amplitude A(t) = |h(t)| with L1LogAmplitudeMismatchLoss (l1mm).
 
 Intended Log-Mismatch + SmoothL1 Training Run:
   python inertial7D/complete_pipeline/train_mapper_amp.py \\
     --title mapper_amp_irmae_mml1 \\
-    --stage1_ckpt model_weights/irmae_amp_l4_mml1_amp_irmae_best.pt --ae_type irmae \\
-    --loss l1mm --l1_weight 10.0 --l1_mode weighted --l1_beta 1e-5 --log_eps 1e-11 \\
+    --stage1_ckpt model_weights/irmae_amp_l4_mml1_amp_irmae_best.pt \\
+    --l1_weight 10.0 --l1_mode weighted --l1_beta 1e-5 --log_eps 1e-11 \\
     --frozen_epochs 1500 --unfrozen_epochs 3000 --batch_size 512 --weight_decay 1e-5
 """
 
@@ -47,24 +46,22 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset, random_split
 
 from models_mlp import (
-    WLM,
     LinearMatrices,
     NarrowDecoder,
     NarrowEncoder,
     ResFull,
-    WideDecoder,
-    WideEncoder,
     irmae,
-    wirmae,
 )
 from utils_inertial7d import (
     PRECONDITION_FREQ,
     SOAP_EPS,
     L1LogAmplitudeMismatchLoss,
-    RelativeAmplitudeRMSLoss,
     TasosOverlapTorch,
     compile_model,
     configure_precision,
+    extract_latents,
+    project_latents_svd,
+    prune_decoder_svd,
     wave_to_phase,
 )
 
@@ -77,13 +74,6 @@ def parse_args():
         description="Stage 2 Amplitude ResMapper (7->384x4->z, no latent matrices, SOAP, f64)"
     )
     p.add_argument("--stage1_ckpt", type=str, required=True, help="Path to Stage 1 amplitude AE checkpoint (.pt)")
-    p.add_argument(
-        "--ae_type",
-        type=str,
-        required=True,
-        choices=["wirmae", "irmae", "irmae_l1"],
-        help="Stage 1 AE type: 'wirmae' (wide), 'irmae' (narrow + LM), or 'irmae_l1' (narrow l=0 + L1)",
-    )
     p.add_argument("--title", type=str, default=None, help="Run prefix for checkpoints and plots")
     p.add_argument("--dataset", type=str, default=None, help="Dataset HDF5 (default: from Stage 1 ckpt)")
     p.add_argument("--max_samples", type=int, default=None, help="Optional cap on loaded samples")
@@ -93,6 +83,8 @@ def parse_args():
     # ResMapper architecture (no latent matrices)
     p.add_argument("--mapper_width", type=int, default=384, help="ResMapper hidden width (default: 384)")
     p.add_argument("--mapper_layers", type=int, default=4, help="Number of central residual layers (default: 4)")
+    p.add_argument("--prune_rank", type=int, default=None, help="Optional SVD bottleneck rank r to keep (folds PCA+whitening into decoder.zD)")
+    p.add_argument("--prune_sv_tol", type=float, default=None, help="Optional SVD singular-value threshold sigma_k/sigma_0 > tol (ignored if --prune_rank is set)")
 
     # Batch sizes
     p.add_argument("--batch_size", type=int, default=512, help="Training batch size (default: 512)")
@@ -126,58 +118,30 @@ def parse_args():
     )
     p.add_argument("--grad_clip", type=float, default=1.0, help="Global gradient norm clip; <=0 disables (default: 1.0)")
 
-    # Loss & numerical floors
-    p.add_argument("--loss", type=str, default="rel_rms", choices=["rel_rms", "l1mm"],
-                   help="Loss function: 'rel_rms' (default) or 'l1mm' (log amplitude mismatch + SmoothL1)")
-    p.add_argument("--rms_eps", type=float, default=None, help="Override RelativeAmplitudeRMSLoss rms_eps (default: from S1 ckpt)")
-    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term when --loss=l1mm (default: 10.0)")
+    # Loss & numerical floors (L1LogAmplitudeMismatchLoss)
+    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term (default: 10.0)")
     p.add_argument("--l1_mode", type=str, default="weighted", choices=["weighted", "unweighted"],
-                   help="Time weighting for L1 term when --loss=l1mm: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
-    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta when --loss=l1mm; 0.0 = exact L1 (default: 1e-5)")
-    p.add_argument("--log_eps", type=float, default=None, help="Override log_eps when --loss=l1mm (default: from S1 ckpt or 1e-11)")
+                   help="Time weighting for L1 term: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
+    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta; 0.0 = exact L1 (default: 1e-5)")
+    p.add_argument("--log_eps", type=float, default=None, help="Override log_eps (default: from S1 ckpt or 1e-11)")
     p.add_argument("--overlap_eps", type=float, default=1e-30, help="eps for TasosOverlapTorch evaluation (default: 1e-30)")
-    p.add_argument("--no_compile", action="store_true", help="Disable torch.compile")
     return p.parse_args()
 
 
 # ---------------------------------------------------------------------------
-# Stage 1 AE Loader (extracts decoder cleanly; validates --ae_type)
+# Stage 1 AE Loader (Narrow IRMAE; extracts decoder cleanly)
 # ---------------------------------------------------------------------------
-def load_stage1_amp_ae(ckpt: dict, ae_type: str, device: torch.device, dtype: torch.dtype):
-    arch = str(ckpt.get("arch", ""))
-    expected_prefix = {
-        "wirmae": "wirmae_amp",
-        "irmae": "irmae_amp_raw",
-        "irmae_l1": "irmae_amp_raw_l1",
-    }[ae_type]
-
-    if ae_type == "wirmae" and not arch.startswith("wirmae"):
-        raise ValueError(f"--ae_type=wirmae does not match checkpoint arch='{arch}'")
-    if ae_type == "irmae" and (arch.startswith("wirmae") or arch.endswith("_l1")):
-        raise ValueError(f"--ae_type=irmae does not match checkpoint arch='{arch}'")
-    if ae_type == "irmae_l1" and not arch.endswith("_l1"):
-        raise ValueError(f"--ae_type=irmae_l1 does not match checkpoint arch='{arch}' (expected '{expected_prefix}')")
-
+def load_stage1_amp_ae(ckpt: dict, device: torch.device, dtype: torch.dtype):
     sample_len = int(ckpt["sample_len"])
     latent_dim = int(ckpt["latent_dim"])
-    lm_layers = int(ckpt.get("lm_layers", 0 if ae_type == "irmae_l1" else 4))
+    lm_layers = int(ckpt.get("lm_layers", 4))
+    ae_neurons = int(ckpt["ae_neurons"])
 
-    if ae_type == "wirmae":
-        ae = wirmae(
-            WideEncoder(sample_len, latent_dim),
-            WLM(latent_dim, lm_layers),
-            WideDecoder(sample_len, latent_dim),
-        ).to(device=device, dtype=dtype)
-        ae_neurons = None
-    else:
-        ae_neurons = int(ckpt["ae_neurons"])
-        if ae_type == "irmae_l1":
-            lm_layers = 0
-        ae = irmae(
-            NarrowEncoder(sample_len, latent_dim, n=ae_neurons),
-            LinearMatrices(latent_dim, lm_layers),
-            NarrowDecoder(sample_len, latent_dim, n=ae_neurons),
-        ).to(device=device, dtype=dtype)
+    ae = irmae(
+        NarrowEncoder(sample_len, latent_dim, n=ae_neurons),
+        LinearMatrices(latent_dim, lm_layers),
+        NarrowDecoder(sample_len, latent_dim, n=ae_neurons),
+    ).to(device=device, dtype=dtype)
 
     state_key = "ae_amp" if "ae_amp" in ckpt else "model"
     ae.load_state_dict(ckpt[state_key])
@@ -390,15 +354,13 @@ def run_phase(
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
         if epoch == 1 or epoch % log_every == 0 or epoch == epochs:
-            gap_ratio = va_loss / max(tr_loss, 1e-30)
             print(
                 f"  [{phase_name}] Epoch {epoch:4d}/{epochs} | "
-                f"train={tr_loss:.4e} (≈MM {0.5*tr_loss**2:.2e}) | "
-                f"val={va_loss:.4e} (≈MM {0.5*va_loss**2:.2e}) | "
-                f"gap={gap_ratio:.2f}x | lr={cur_lr:.2e}"
+                f"train={tr_loss:+.4f} | val={va_loss:+.4f} | "
+                f"gap={va_loss - tr_loss:+.4f} | lr={cur_lr:.2e}"
             )
 
-    print(f"--- {phase_name} finished in {time.time() - t0:.1f}s (best val={best_val:.4e}, ≈MM {0.5*best_val**2:.2e}) ---")
+    print(f"--- {phase_name} finished in {time.time() - t0:.1f}s (best val={best_val:+.4f}) ---")
     return tr_hist, va_hist, lr_hist, best_val, best_state
 
 
@@ -488,7 +450,6 @@ def save_amp_mapper_pdf(
     hist_2a: tuple,
     hist_2b: tuple,
     title: str,
-    loss_type: str = "rel_rms",
 ):
     os.makedirs(os.path.dirname(pdf_path) or ".", exist_ok=True)
     mm_s1 = diag_s1["mm"]
@@ -592,14 +553,9 @@ def save_amp_mapper_pdf(
 
         fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.6))
         if len(ep) > 0:
-            if loss_type == "l1mm":
-                axes[0].plot(ep, tr_all, color="#1f77b4", lw=1.3, label="Train L1+LogMM")
-                axes[0].plot(ep, va_all, color="#d62728", lw=1.3, label="Val L1+LogMM")
-                axes[0].set_ylabel("L1LogAmplitudeMismatchLoss")
-            else:
-                axes[0].semilogy(ep, tr_all, color="#1f77b4", lw=1.3, label="Train RelRMS")
-                axes[0].semilogy(ep, va_all, color="#d62728", lw=1.3, label="Val RelRMS")
-                axes[0].set_ylabel("RelativeAmplitudeRMSLoss")
+            axes[0].plot(ep, tr_all, color="#1f77b4", lw=1.3, label="Train L1+LogMM")
+            axes[0].plot(ep, va_all, color="#d62728", lw=1.3, label="Val L1+LogMM")
+            axes[0].set_ylabel("L1LogAmplitudeMismatchLoss")
             if 0 < split_ep < len(ep):
                 axes[0].axvline(split_ep, color="purple", ls=":", lw=1.4, label="Unfreeze Decoder")
             ax_lr = axes[0].twinx()
@@ -610,23 +566,13 @@ def save_amp_mapper_pdf(
             lns = axes[0].get_lines() + ax_lr.get_lines()
             axes[0].legend(lns, [l.get_label() for l in lns], loc="upper right", fontsize=7.5)
 
-            if loss_type == "l1mm":
-                axes[1].plot(ep, va_all - tr_all, color="#9467bd", lw=1.3, label="Val - Train Gap")
-                if 0 < split_ep < len(ep):
-                    axes[1].axvline(split_ep, color="purple", ls=":", lw=1.4, label="Unfreeze Decoder")
-                axes[1].axhline(0.0, color="black", ls="--", lw=1.2)
-                axes[1].set_xlabel("Cumulative Epoch"); axes[1].set_ylabel("Val - Train Loss")
-                axes[1].set_title("Generalization Gap (L1+LogMM)", fontweight="bold")
-                axes[1].grid(True, ls="--", alpha=0.3); axes[1].legend(fontsize=7.5)
-            else:
-                axes[1].semilogy(ep, 0.5 * tr_all ** 2, color="#1f77b4", lw=1.3, label="Train ≈ 0.5 * RelRMS^2")
-                axes[1].semilogy(ep, 0.5 * va_all ** 2, color="#d62728", lw=1.3, label="Val ≈ 0.5 * RelRMS^2")
-                if 0 < split_ep < len(ep):
-                    axes[1].axvline(split_ep, color="purple", ls=":", lw=1.4, label="Unfreeze Decoder")
-                axes[1].axhline(1e-7, color="black", ls="--", lw=1.3, label="Target: 1e-7")
-                axes[1].set_xlabel("Cumulative Epoch"); axes[1].set_ylabel("0.5 * RelRMS^2 ≈ Amp Mismatch")
-                axes[1].set_title("Implied Amplitude Mismatch & Overfit Gap", fontweight="bold")
-                axes[1].grid(True, which="both", ls="--", alpha=0.3); axes[1].legend(fontsize=7.5)
+            axes[1].plot(ep, va_all - tr_all, color="#9467bd", lw=1.3, label="Val - Train Gap")
+            if 0 < split_ep < len(ep):
+                axes[1].axvline(split_ep, color="purple", ls=":", lw=1.4, label="Unfreeze Decoder")
+            axes[1].axhline(0.0, color="black", ls="--", lw=1.2)
+            axes[1].set_xlabel("Cumulative Epoch"); axes[1].set_ylabel("Val - Train Loss")
+            axes[1].set_title("Generalization Gap (L1+LogMM)", fontweight="bold")
+            axes[1].grid(True, ls="--", alpha=0.3); axes[1].legend(fontsize=7.5)
         fig.suptitle(f"Training Curves — {title}", fontweight="bold")
         fig.tight_layout(); pdf.savefig(fig); plt.close(fig)
 
@@ -652,13 +598,12 @@ def main():
     dataset_path = args.dataset or ckpt["dataset"]
     q_min = args.q_min if args.q_min is not None else ckpt.get("q_min", None)
     q_max = args.q_max if args.q_max is not None else ckpt.get("q_max", None)
-    rms_eps = float(args.rms_eps if args.rms_eps is not None else ckpt.get("rms_eps", 1e-12))
     dec_wd = float(args.decoder_weight_decay if args.decoder_weight_decay is not None else args.weight_decay)
 
-    ae_amp, sample_len, latent_dim, ae_neurons, lm_layers = load_stage1_amp_ae(ckpt, args.ae_type, device, dtype)
+    ae_amp, sample_len, latent_dim, ae_neurons, lm_layers = load_stage1_amp_ae(ckpt, device, dtype)
 
     s1_title = ckpt.get("title", "stage1")
-    title = args.title or f"{s1_title}_resmap_{args.ae_type}_w{args.mapper_width}x{args.mapper_layers}_{datetime.now().strftime('%Y%m%d_%H%M')}"
+    title = args.title or f"{s1_title}_resmap_irmae_w{args.mapper_width}x{args.mapper_layers}_{datetime.now().strftime('%Y%m%d_%H%M')}"
     os.makedirs("model_weights", exist_ok=True)
     os.makedirs("runs", exist_ok=True)
 
@@ -682,6 +627,29 @@ def main():
 
     # Extract decoder ONLY (no encoder, no latent matrices)
     decoder = copy.deepcopy(ae_amp.d).to(device=device, dtype=dtype)
+    orig_latent_dim = latent_dim
+    svd_info = None
+    if args.prune_rank is not None or args.prune_sv_tol is not None:
+        z_train = extract_latents(s1_lat_fn, ampl_t[train_idx], args.val_batch_size, device)
+        decoder, svd_info = prune_decoder_svd(
+            decoder, z_train, prune_rank=args.prune_rank, prune_sv_tol=args.prune_sv_tol
+        )
+        latent_dim = svd_info["pruned_dim"]
+        u_test = project_latents_svd(diag_s1["z"], svd_info)
+        u_test_t = torch.from_numpy(u_test).to(dtype=dtype)
+        diag_s1_pruned = evaluate_amp_predictor(
+            decoder, nn.Identity(),
+            u_test_t, ampl_t[test_idx], data["ph_test_true"], data["h_test_true"],
+            args.val_batch_size, device, args.overlap_eps,
+        )
+        print(
+            f"[SVD Pruning] latent_dim {orig_latent_dim} -> {latent_dim} | "
+            f"explained_var={svd_info['explained_var']:.10f} | "
+            f"max_discarded_sv/s0={svd_info['discarded_sv_ratio_max']:.2e}"
+        )
+        print_mm_summary(f"Stage 1 Pruned (z={latent_dim})", diag_s1_pruned["mm"])
+        diag_s1 = diag_s1_pruned
+
     del ae_amp, s1_lat_fn
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -698,25 +666,20 @@ def main():
     n_map_params = sum(p.numel() for p in model.mapper.parameters())
     n_dec_params = sum(p.numel() for p in model.decoder.parameters())
     print(
-        f"Model: ResFull(ae_type={args.ae_type}, NO latent matrices) | "
+        f"Model: ResFull(irmae, NO latent matrices) | "
         f"ResMapper({n_labels}->{args.mapper_width}x{args.mapper_layers}->{latent_dim}): {n_map_params:,} params | "
         f"Decoder: {n_dec_params:,} params | Total: {n_map_params + n_dec_params:,} params"
     )
 
     log_eps = float(args.log_eps if args.log_eps is not None else ckpt.get("log_eps", 1e-11))
-    if args.loss == "l1mm":
-        loss_fn = L1LogAmplitudeMismatchLoss(
-            l1_weight=args.l1_weight,
-            l1_mode=args.l1_mode,
-            l1_beta=args.l1_beta,
-            log_eps=log_eps,
-        ).to(device=device)
-        loss_name = "L1LogAmplitudeMismatchLoss"
-        print(f"Loss: {loss_name} (l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={log_eps})")
-    else:
-        loss_fn = RelativeAmplitudeRMSLoss(rms_eps=rms_eps).to(device=device)
-        loss_name = "RelativeAmplitudeRMSLoss"
-        print(f"Loss: {loss_name} (rms_eps={rms_eps})")
+    loss_fn = L1LogAmplitudeMismatchLoss(
+        l1_weight=args.l1_weight,
+        l1_mode=args.l1_mode,
+        l1_beta=args.l1_beta,
+        log_eps=log_eps,
+    ).to(device=device)
+    loss_name = "L1LogAmplitudeMismatchLoss"
+    print(f"Loss: {loss_name} (l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={log_eps})")
 
     pin = torch.cuda.is_available()
     tr_loader = DataLoader(
@@ -731,7 +694,7 @@ def main():
     meta_base = {
         "title": title,
         "branch": "amplitude",
-        "ae_type": args.ae_type,
+        "ae_type": "irmae",
         "stage1_ckpt": args.stage1_ckpt,
         "stage1_arch": ckpt.get("arch"),
         "dataset": dataset_path,
@@ -740,6 +703,10 @@ def main():
         "sample_len": sample_len,
         "labels": n_labels,
         "latent_dim": latent_dim,
+        "stage1_latent_dim": orig_latent_dim,
+        "pruned_svd": svd_info is not None,
+        "prune_rank": args.prune_rank,
+        "prune_sv_tol": args.prune_sv_tol,
         "ae_neurons": ae_neurons,
         "lm_layers_stage1": lm_layers,
         "has_latent_matrices": False,
@@ -752,8 +719,7 @@ def main():
         "decoder_weight_decay": dec_wd,
         "grad_clip": args.grad_clip,
         "loss": loss_name,
-        "loss_type": args.loss,
-        "rms_eps": rms_eps,
+        "loss_type": "l1mm",
         "l1_weight": args.l1_weight,
         "l1_mode": args.l1_mode,
         "l1_beta": args.l1_beta,
@@ -767,7 +733,7 @@ def main():
     # Phase 2a: Frozen Decoder (Mapper Only)
     # ------------------------------------------------------------------
     model.set_decoder_trainable(False)
-    exec_2a = model if args.no_compile else compile_model(model, "Amp_Mapper_2a_Frozen")
+    exec_2a = compile_model(model, "Amp_Mapper_2a_Frozen")
     opt_2a = opt_add.SOAP(
         [{"params": list(model.mapper.parameters()), "weight_decay": args.weight_decay}],
         lr=args.lr_frozen,
@@ -813,7 +779,7 @@ def main():
     # Phase 2b: Unfrozen Decoder (Joint Mapper + Decoder Fine-Tuning)
     # ------------------------------------------------------------------
     model.set_decoder_trainable(True)
-    exec_2b = model if args.no_compile else compile_model(model, "Amp_Mapper_2b_Unfrozen")
+    exec_2b = compile_model(model, "Amp_Mapper_2b_Unfrozen")
     opt_2b = opt_add.SOAP(
         [
             {"params": list(model.mapper.parameters()), "weight_decay": args.weight_decay},
@@ -891,7 +857,7 @@ def main():
         rows.append({"phase": "2b_unfrozen", "epoch": i, "cum_epoch": offset + i, "train_loss": tr, "val_loss": va, "lr": lr})
     pd.DataFrame(rows).to_csv(csv_path, index=False)
 
-    save_amp_mapper_pdf(pdf_path, diag_s1, diag_2a, diag_2b, mm_tr, (tr_2a, va_2a, lr_2a), (tr_2b, va_2b, lr_2b), title, loss_type=args.loss)
+    save_amp_mapper_pdf(pdf_path, diag_s1, diag_2a, diag_2b, mm_tr, (tr_2a, va_2a, lr_2a), (tr_2b, va_2b, lr_2b), title)
 
     print("\nSaved Stage 2 Amplitude Mapper artifacts:")
     print(f"  - {ckpt_2a_path}")
