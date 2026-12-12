@@ -68,6 +68,8 @@ def parse_args():
     p.add_argument("--title", type=str, default=None, help="Run prefix for checkpoints and plots")
     p.add_argument("--dataset", type=str, default="datasets/NRSur7dq4v2_dataset.hdf")
     p.add_argument("--max_samples", type=int, default=None, help="Optional cap on loaded samples")
+    p.add_argument("--q_min", type=float, default=None, help="Optional minimum mass ratio q filter")
+    p.add_argument("--q_max", type=float, default=None, help="Optional maximum mass ratio q filter")
 
     # Narrow IRMAE architecture
     p.add_argument("--latent_dim", type=int, default=128, help="Latent bottleneck dimension (default: 128)")
@@ -101,7 +103,13 @@ def parse_args():
 # ---------------------------------------------------------------------------
 # Dataset Loader (Raw Amplitude, Exact 80/10/10 seed=42 Split)
 # ---------------------------------------------------------------------------
-def load_amp_dataset(filepath: str, max_samples: int | None, seed: int = 42):
+def load_amp_dataset(
+    filepath: str,
+    max_samples: int | None,
+    seed: int = 42,
+    q_min: float | None = None,
+    q_max: float | None = None,
+):
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"Dataset not found at '{filepath}'")
 
@@ -110,24 +118,54 @@ def load_amp_dataset(filepath: str, max_samples: int | None, seed: int = 42):
         wf_ds = f["Waveforms"]
         params_ds = f["Parameters"]
         total_avail, sample_len = wf_ds.shape
-        n_samples = min(total_avail, max_samples) if max_samples else total_avail
+        n_base = min(total_avail, max_samples) if max_samples else total_avail
         n_labels = params_ds.shape[1]
+
+        # Identical 80/10/10 split (seed=42) on full base dataset BEFORE filtering (prevents leakage across q ranges)
+        gen = torch.Generator().manual_seed(seed)
+        tr_sub, va_sub, te_sub = random_split(np.arange(n_base), [0.8, 0.1, 0.1], generator=gen)
+        h5_train = np.array(tr_sub.indices)
+        h5_val = np.array(va_sub.indices)
+        h5_test = np.array(te_sub.indices)
+
+        if q_min is not None or q_max is not None:
+            q_vals = params_ds[:n_base, 0]
+            q_mask = np.ones(n_base, dtype=bool)
+            if q_min is not None:
+                q_mask &= q_vals >= q_min
+            if q_max is not None:
+                q_mask &= q_vals <= q_max
+            h5_train = h5_train[q_mask[h5_train]]
+            h5_val = h5_val[q_mask[h5_val]]
+            h5_test = h5_test[q_mask[h5_test]]
+            if len(h5_train) == 0 or len(h5_val) == 0 or len(h5_test) == 0:
+                raise RuntimeError(
+                    f"Empty split in '{filepath}' after q filter [{q_min}, {q_max}]: "
+                    f"train={len(h5_train)}, val={len(h5_val)}, test={len(h5_test)}."
+                )
+            valid_idx = np.nonzero(q_mask)[0]
+            train_idx = np.searchsorted(valid_idx, h5_train)
+            val_idx = np.searchsorted(valid_idx, h5_val)
+            test_idx = np.searchsorted(valid_idx, h5_test)
+            n_samples = len(valid_idx)
+            print(f"Applied post-split q filter [{q_min if q_min is not None else '-inf'}, {q_max if q_max is not None else '+inf'}]: {n_samples:,}/{n_base:,} waveforms.")
+        else:
+            n_samples = n_base
+            valid_idx = np.arange(n_base)
+            train_idx, val_idx, test_idx = h5_train, h5_val, h5_test
 
         ampl_np = np.empty((n_samples, sample_len), dtype=np.float64)
 
         chunk_size = 10000
         for start in range(0, n_samples, chunk_size):
             end = min(start + chunk_size, n_samples)
-            ampl_np[start:end] = np.abs(wf_ds[start:end]).astype(np.float64)
+            if q_min is not None or q_max is not None:
+                w_chunk = wf_ds[valid_idx[start:end]]
+            else:
+                w_chunk = wf_ds[start:end]
+            ampl_np[start:end] = np.abs(w_chunk).astype(np.float64)
 
     print(f"Loaded {n_samples:,} waveforms (len={sample_len}, labels={n_labels}).")
-
-    # Identical 80/10/10 split (seed=42)
-    gen = torch.Generator().manual_seed(seed)
-    tr_sub, va_sub, te_sub = random_split(np.arange(n_samples), [0.8, 0.1, 0.1], generator=gen)
-    train_idx = np.array(tr_sub.indices)
-    val_idx = np.array(va_sub.indices)
-    test_idx = np.array(te_sub.indices)
     print(f"Splits: train={len(train_idx):,}, val={len(val_idx):,}, test={len(test_idx):,}")
 
     # Exact complex ground-truth waveforms & true unwrapped phase on test split + train eval subset
@@ -135,10 +173,11 @@ def load_amp_dataset(filepath: str, max_samples: int | None, seed: int = 42):
     tr_chk_idx = train_idx[rng.choice(len(train_idx), size=min(2048, len(train_idx)), replace=False)]
 
     def load_complex_and_phase(indices):
-        order = np.argsort(indices)
+        h5_idx = valid_idx[indices]
+        order = np.argsort(h5_idx)
         inv = np.argsort(order)
         with h5py.File(filepath, "r") as f:
-            w_np = f["Waveforms"][indices[order]][inv]
+            w_np = f["Waveforms"][h5_idx[order]][inv]
         h_t = torch.from_numpy(w_np).to(torch.complex128)
         h_t = h_t * torch.exp(-1j * torch.angle(h_t[:, :1]))
         ph_t = torch.from_numpy(wave_to_phase(w_np).astype(np.float64))
@@ -380,7 +419,7 @@ def main():
     os.makedirs("model_weights", exist_ok=True)
     os.makedirs("runs", exist_ok=True)
 
-    data = load_amp_dataset(args.dataset, args.max_samples)
+    data = load_amp_dataset(args.dataset, args.max_samples, q_min=args.q_min, q_max=args.q_max)
     sample_len = data["sample_len"]
     train_idx, val_idx, test_idx = data["train_idx"], data["val_idx"], data["test_idx"]
     tr_chk_idx = data["tr_chk_idx"]
@@ -539,6 +578,8 @@ def main():
         "arch": "irmae_amp_raw",
         "target": "amplitude_raw",
         "dataset": args.dataset,
+        "q_min": args.q_min,
+        "q_max": args.q_max,
         "sample_len": sample_len,
         "labels": data["n_labels"],
         "latent_dim": args.latent_dim,

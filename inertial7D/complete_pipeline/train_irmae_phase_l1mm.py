@@ -77,6 +77,8 @@ def parse_args():
     p.add_argument("--title", type=str, default=None, help="Run prefix for checkpoints and plots")
     p.add_argument("--dataset", type=str, default="datasets/NRSur7dq4v2_dataset.hdf")
     p.add_argument("--max_samples", type=int, default=None, help="Optional cap on loaded samples")
+    p.add_argument("--q_min", type=float, default=None, help="Optional minimum mass ratio q filter")
+    p.add_argument("--q_max", type=float, default=None, help="Optional maximum mass ratio q filter")
 
     # Narrow IRMAE architecture
     p.add_argument("--latent_dim", type=int, default=32, help="Latent dimension (default: 32)")
@@ -191,7 +193,14 @@ class L1LogPhaseMismatchLoss(nn.Module):
 # ---------------------------------------------------------------------------
 # Dataset Loader (Direct Unwrapped Phase, Exact 80/10/10 seed=42 Split)
 # ---------------------------------------------------------------------------
-def load_phase_dataset(filepath: str, max_samples: int | None, save_norm_path: str, seed: int = 42):
+def load_phase_dataset(
+    filepath: str,
+    max_samples: int | None,
+    save_norm_path: str,
+    seed: int = 42,
+    q_min: float | None = None,
+    q_max: float | None = None,
+):
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"Dataset not found at '{filepath}'")
 
@@ -200,28 +209,58 @@ def load_phase_dataset(filepath: str, max_samples: int | None, save_norm_path: s
         wf_ds = f["Waveforms"]
         params_ds = f["Parameters"]
         total_avail, sample_len = wf_ds.shape
-        n_samples = min(total_avail, max_samples) if max_samples else total_avail
+        n_base = min(total_avail, max_samples) if max_samples else total_avail
         n_labels = params_ds.shape[1]
 
-        params_np = params_ds[:n_samples].astype(np.float64)
+        # Identical 80/10/10 split (seed=42) on full base dataset BEFORE filtering (prevents leakage across q ranges)
+        gen = torch.Generator().manual_seed(seed)
+        tr_sub, va_sub, te_sub = random_split(np.arange(n_base), [0.8, 0.1, 0.1], generator=gen)
+        h5_train = np.array(tr_sub.indices)
+        h5_val = np.array(va_sub.indices)
+        h5_test = np.array(te_sub.indices)
+
+        if q_min is not None or q_max is not None:
+            q_vals = params_ds[:n_base, 0]
+            q_mask = np.ones(n_base, dtype=bool)
+            if q_min is not None:
+                q_mask &= q_vals >= q_min
+            if q_max is not None:
+                q_mask &= q_vals <= q_max
+            h5_train = h5_train[q_mask[h5_train]]
+            h5_val = h5_val[q_mask[h5_val]]
+            h5_test = h5_test[q_mask[h5_test]]
+            if len(h5_train) == 0 or len(h5_val) == 0 or len(h5_test) == 0:
+                raise RuntimeError(
+                    f"Empty split in '{filepath}' after q filter [{q_min}, {q_max}]: "
+                    f"train={len(h5_train)}, val={len(h5_val)}, test={len(h5_test)}."
+                )
+            valid_idx = np.nonzero(q_mask)[0]
+            train_idx = np.searchsorted(valid_idx, h5_train)
+            val_idx = np.searchsorted(valid_idx, h5_val)
+            test_idx = np.searchsorted(valid_idx, h5_test)
+            n_samples = len(valid_idx)
+            print(f"Applied post-split q filter [{q_min if q_min is not None else '-inf'}, {q_max if q_max is not None else '+inf'}]: {n_samples:,}/{n_base:,} waveforms.")
+            params_np = params_ds[valid_idx].astype(np.float64)
+        else:
+            n_samples = n_base
+            valid_idx = np.arange(n_base)
+            train_idx, val_idx, test_idx = h5_train, h5_val, h5_test
+            params_np = params_ds[:n_samples].astype(np.float64)
+
         ampl_np = np.empty((n_samples, sample_len), dtype=np.float64)
         phase_np = np.empty((n_samples, sample_len), dtype=np.float64)
 
         chunk_size = 10000
         for start in range(0, n_samples, chunk_size):
             end = min(start + chunk_size, n_samples)
-            w = wf_ds[start:end]
+            if q_min is not None or q_max is not None:
+                w = wf_ds[valid_idx[start:end]]
+            else:
+                w = wf_ds[start:end]
             ampl_np[start:end] = np.abs(w).astype(np.float64)
             phase_np[start:end] = wave_to_phase(w).astype(np.float64)
 
     print(f"Loaded {n_samples:,} waveforms (len={sample_len}, labels={n_labels}).")
-
-    # Identical 80/10/10 split (seed=42)
-    gen = torch.Generator().manual_seed(seed)
-    tr_sub, va_sub, te_sub = random_split(np.arange(n_samples), [0.8, 0.1, 0.1], generator=gen)
-    train_idx = np.array(tr_sub.indices)
-    val_idx = np.array(va_sub.indices)
-    test_idx = np.array(te_sub.indices)
     print(f"Splits: train={len(train_idx):,}, val={len(val_idx):,}, test={len(test_idx):,}")
 
     # Train-only per-timestep phase standardization (t=0 has std=0 -> safe scale=1.0)
@@ -258,9 +297,10 @@ def load_phase_dataset(filepath: str, max_samples: int | None, save_norm_path: s
     # Exact complex ground-truth waveforms on test split
     with h5py.File(filepath, "r") as f:
         wf_ds = f["Waveforms"]
-        order = np.argsort(test_idx)
+        h5_test_idx = valid_idx[test_idx]
+        order = np.argsort(h5_test_idx)
         inv_order = np.argsort(order)
-        h_test_np = wf_ds[test_idx[order]][inv_order]
+        h_test_np = wf_ds[h5_test_idx[order]][inv_order]
         h_test_true = torch.from_numpy(h_test_np).to(torch.complex128)
         h_test_true = h_test_true * torch.exp(-1j * torch.angle(h_test_true[:, :1]))
 
@@ -524,7 +564,7 @@ def main():
     os.makedirs("runs", exist_ok=True)
     norm_path = f"model_weights/{title}_phase_norm_params.npz"
 
-    data = load_phase_dataset(args.dataset, args.max_samples, norm_path)
+    data = load_phase_dataset(args.dataset, args.max_samples, norm_path, q_min=args.q_min, q_max=args.q_max)
     sample_len = data["sample_len"]
     train_idx, val_idx, test_idx = data["train_idx"], data["val_idx"], data["test_idx"]
     phase_norm_t = data["phase_norm_t"]
@@ -730,6 +770,8 @@ def main():
         "loss": "l1_log_phase_mismatch",
         "target": "unwrapped_phase_standardized",
         "dataset": args.dataset,
+        "q_min": args.q_min,
+        "q_max": args.q_max,
         "sample_len": sample_len,
         "labels": data["n_labels"],
         "latent_dim": args.latent_dim,

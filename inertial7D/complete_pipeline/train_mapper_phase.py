@@ -89,6 +89,8 @@ def parse_args():
     p.add_argument("--dataset", type=str, default=None, help="Dataset HDF5 (default: from Stage 1 ckpt)")
     p.add_argument("--norm_path", type=str, default=None, help="Phase norm .npz path (default: from Stage 1 ckpt)")
     p.add_argument("--max_samples", type=int, default=None, help="Optional cap on loaded samples")
+    p.add_argument("--q_min", type=float, default=None, help="Optional minimum mass ratio q filter (default: from Stage 1 ckpt)")
+    p.add_argument("--q_max", type=float, default=None, help="Optional maximum mass ratio q filter (default: from Stage 1 ckpt)")
 
     # ResMapper architecture (no latent matrices)
     p.add_argument("--mapper_width", type=int, default=384, help="ResMapper hidden width (default: 384)")
@@ -190,7 +192,15 @@ def load_stage1_phase_ae(ckpt: dict, ae_type: str, device: torch.device, dtype: 
 # ---------------------------------------------------------------------------
 # Dataset Loader (Normalized 7D Params + Direct Unwrapped Phase, 80/10/10 Split)
 # ---------------------------------------------------------------------------
-def load_phase_mapper_dataset(filepath: str, norm_path: str, max_samples: int | None, seed: int = 42):
+def load_phase_mapper_dataset(
+    filepath: str,
+    norm_path: str,
+    max_samples: int | None,
+    seed: int = 42,
+    q_min: float | None = None,
+    q_max: float | None = None,
+    reuse_param_norm: bool = True,
+):
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"Dataset not found at '{filepath}'")
     if not os.path.exists(norm_path):
@@ -206,32 +216,62 @@ def load_phase_mapper_dataset(filepath: str, norm_path: str, max_samples: int | 
         wf_ds = f["Waveforms"]
         params_ds = f["Parameters"]
         total_avail, sample_len = wf_ds.shape
-        n_samples = min(total_avail, max_samples) if max_samples else total_avail
+        n_base = min(total_avail, max_samples) if max_samples else total_avail
         n_labels = params_ds.shape[1]
 
-        params_np = params_ds[:n_samples].astype(np.float64)
+        # Exact same 80/10/10 split (seed=42) on full base dataset BEFORE filtering (prevents leakage across q ranges)
+        gen = torch.Generator().manual_seed(seed)
+        tr_sub, va_sub, te_sub = random_split(np.arange(n_base), [0.8, 0.1, 0.1], generator=gen)
+        h5_train = np.array(tr_sub.indices)
+        h5_val = np.array(va_sub.indices)
+        h5_test = np.array(te_sub.indices)
+
+        if q_min is not None or q_max is not None:
+            q_vals = params_ds[:n_base, 0]
+            q_mask = np.ones(n_base, dtype=bool)
+            if q_min is not None:
+                q_mask &= q_vals >= q_min
+            if q_max is not None:
+                q_mask &= q_vals <= q_max
+            h5_train = h5_train[q_mask[h5_train]]
+            h5_val = h5_val[q_mask[h5_val]]
+            h5_test = h5_test[q_mask[h5_test]]
+            if len(h5_train) == 0 or len(h5_val) == 0 or len(h5_test) == 0:
+                raise RuntimeError(
+                    f"Empty split in '{filepath}' after q filter [{q_min}, {q_max}]: "
+                    f"train={len(h5_train)}, val={len(h5_val)}, test={len(h5_test)}."
+                )
+            valid_idx = np.nonzero(q_mask)[0]
+            train_idx = np.searchsorted(valid_idx, h5_train)
+            val_idx = np.searchsorted(valid_idx, h5_val)
+            test_idx = np.searchsorted(valid_idx, h5_test)
+            n_samples = len(valid_idx)
+            print(f"Applied post-split q filter [{q_min if q_min is not None else '-inf'}, {q_max if q_max is not None else '+inf'}]: {n_samples:,}/{n_base:,} waveforms.")
+            params_np = params_ds[valid_idx].astype(np.float64)
+        else:
+            n_samples = n_base
+            valid_idx = np.arange(n_base)
+            train_idx, val_idx, test_idx = h5_train, h5_val, h5_test
+            params_np = params_ds[:n_samples].astype(np.float64)
+
         ampl_np = np.empty((n_samples, sample_len), dtype=np.float64)
         phase_np = np.empty((n_samples, sample_len), dtype=np.float64)
 
         chunk_size = 10000
         for start in range(0, n_samples, chunk_size):
             end = min(start + chunk_size, n_samples)
-            w = wf_ds[start:end]
+            if q_min is not None or q_max is not None:
+                w = wf_ds[valid_idx[start:end]]
+            else:
+                w = wf_ds[start:end]
             ampl_np[start:end] = np.abs(w).astype(np.float64)
             phase_np[start:end] = wave_to_phase(w).astype(np.float64)
 
     print(f"Loaded {n_samples:,} waveforms (len={sample_len}, labels={n_labels}).")
-
-    # Exact same 80/10/10 split (seed=42) as Stage 1
-    gen = torch.Generator().manual_seed(seed)
-    tr_sub, va_sub, te_sub = random_split(np.arange(n_samples), [0.8, 0.1, 0.1], generator=gen)
-    train_idx = np.array(tr_sub.indices)
-    val_idx = np.array(va_sub.indices)
-    test_idx = np.array(te_sub.indices)
     print(f"Splits: train={len(train_idx):,}, val={len(val_idx):,}, test={len(test_idx):,}")
 
-    # Train-only 7D parameter standardization (reuse Stage 1 p_mu/p_sd if full dataset & present)
-    if max_samples is None and "p_mu" in norm and "p_sd" in norm:
+    # Train-only 7D parameter standardization (reuse Stage 1 p_mu/p_sd if split matches & present)
+    if reuse_param_norm and max_samples is None and "p_mu" in norm and "p_sd" in norm:
         p_mu = norm["p_mu"].astype(np.float64)
         p_sd = np.maximum(norm["p_sd"].astype(np.float64), 1e-8)
     else:
@@ -254,9 +294,10 @@ def load_phase_mapper_dataset(filepath: str, norm_path: str, max_samples: int | 
     # Exact complex ground-truth waveforms on test split
     with h5py.File(filepath, "r") as f:
         wf_ds = f["Waveforms"]
-        order = np.argsort(test_idx)
+        h5_test_idx = valid_idx[test_idx]
+        order = np.argsort(h5_test_idx)
         inv_order = np.argsort(order)
-        h_test_np = wf_ds[test_idx[order]][inv_order]
+        h_test_np = wf_ds[h5_test_idx[order]][inv_order]
         h_test_true = torch.from_numpy(h_test_np).to(torch.complex128)
         h_test_true = h_test_true * torch.exp(-1j * torch.angle(h_test_true[:, :1]))
 
@@ -638,6 +679,9 @@ def main():
 
     ckpt = torch.load(args.stage1_ckpt, map_location="cpu", weights_only=False)
     dataset_path = args.dataset or ckpt["dataset"]
+    q_min = args.q_min if args.q_min is not None else ckpt.get("q_min", None)
+    q_max = args.q_max if args.q_max is not None else ckpt.get("q_max", None)
+    reuse_param_norm = (q_min == ckpt.get("q_min", None)) and (q_max == ckpt.get("q_max", None))
     norm_path = args.norm_path or ckpt["norm_path"]
     log_eps = float(args.log_eps if args.log_eps is not None else ckpt.get("log_eps", 1e-11))
     dec_wd = float(args.decoder_weight_decay if args.decoder_weight_decay is not None else args.weight_decay)
@@ -649,7 +693,10 @@ def main():
     os.makedirs("model_weights", exist_ok=True)
     os.makedirs("runs", exist_ok=True)
 
-    data = load_phase_mapper_dataset(dataset_path, norm_path, args.max_samples)
+    data = load_phase_mapper_dataset(
+        dataset_path, norm_path, args.max_samples,
+        q_min=q_min, q_max=q_max, reuse_param_norm=reuse_param_norm,
+    )
     if data["sample_len"] != sample_len:
         raise ValueError(f"Dataset sample_len={data['sample_len']} != Stage 1 ckpt sample_len={sample_len}")
     n_labels = data["n_labels"]
@@ -727,6 +774,8 @@ def main():
         "stage1_ckpt": args.stage1_ckpt,
         "stage1_arch": ckpt.get("arch"),
         "dataset": dataset_path,
+        "q_min": q_min,
+        "q_max": q_max,
         "norm_path": norm_path,
         "sample_len": sample_len,
         "labels": n_labels,
