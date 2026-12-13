@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 """
-SXS Fine-Tuning with Stratified 7D Train / Val / Test Split (WIRMAE & IRMAE).
+SXS Fine-Tuning with Stratified 7D Train / Val / Test Split (IRMAE, l1mm loss).
 
-Replaces K-fold CV with a clean train / val / test split (default 70 / 15 / 15)
-that preserves full 7D parameter-space coverage across all three splits via
-recursive PCA-tree bisection on standardized (q, chi1_xyz, chi2_xyz).
+Uses a stratified train / val / test split (default 70 / 15 / 15) that preserves
+full 7D parameter-space coverage across all three splits via recursive PCA-tree
+bisection on standardized (q, chi1_xyz, chi2_xyz).
 
-  - Train split: optimizes both ResMapper and Decoder (unfrozen, SOAP + cosine).
-  - Val split:   early-stopping checkpoint selection only (best_val_loss).
+  - Train split: optimizes both ResMapper and NarrowDecoder (unfrozen, SOAP + cosine)
+                 for the full --epochs schedule (no early stopping).
+  - Val split:   tracks best validation checkpoint (best_val_loss) while training continues to completion.
   - Test split:  strictly untouched holdout for final zero-shot vs fine-tuned evaluation.
 
 Usage examples:
-  python inertial7D/complete_pipeline/finetune_sxs.py --model irmae
-  python inertial7D/complete_pipeline/finetune_sxs.py --model irmae --dataset datasets/sxs_dataset_prec.h5 --q_min 1.0 --q_max 3.5
+  python inertial7D/complete_pipeline/finetune_sxs.py
+  python inertial7D/complete_pipeline/finetune_sxs.py --dataset datasets/sxs_dataset_prec.h5 --q_min 1.0 --q_max 3.5
 
 Intended Log-Mismatch + SmoothL1 Training Run (both amp & phase branches):
   python inertial7D/complete_pipeline/finetune_sxs.py \\
-    --title irmae_sxs_ft_mml1 --model irmae \\
-    --irmae_amp_ckpt model_weights/mapper_amp_irmae_mml1_amp_mapper_best.pt \\
-    --irmae_phase_ckpt model_weights/mapper_phase_irmae_mml1_phase_mapper_best.pt \\
+    --title irmae_sxs_ft_mml1 \\
+    --amp_ckpt model_weights/mapper_amp_irmae_mml1_amp_mapper_best.pt \\
+    --phase_ckpt model_weights/mapper_phase_irmae_mml1_phase_mapper_best.pt \\
     --loss l1mm --l1_weight 10.0 --l1_mode weighted --l1_beta 1e-5 --log_eps 1e-11 \\
     --epochs 3000 --batch_size 64 --lr 1e-4 --min_lr 1e-7 --weight_decay 1e-5
 """
@@ -40,14 +41,12 @@ import pytorch_optimizer as opt_add
 import torch
 import torch.nn as nn
 
-from models_mlp import NarrowDecoder, ResFull, WideDecoder
+from models_mlp import NarrowDecoder, ResFull
 from utils_inertial7d import (
     PRECONDITION_FREQ,
     SOAP_EPS,
     L1LogAmplitudeMismatchLoss,
     L1LogPhaseMismatchLoss,
-    LogWeightedPhaseMSELoss,
-    RelativeAmplitudeRMSLoss,
     TasosOverlapTorch,
     compile_model,
     configure_precision,
@@ -57,20 +56,8 @@ from utils_inertial7d import (
 plt.rcParams["pdf.fonttype"] = 42
 plt.rcParams["ps.fonttype"] = 42
 
-DEFAULT_CHECKPOINTS = {
-    "wirmae": {
-        "amp": "model_weights/mapper_amp_wirmae_amp_mapper_best.pt",
-        "phase": "model_weights/mapper_phase_wirmae_phase_mapper_best.pt",
-        "display": "WIRMAE",
-        "color": "#2ca02c",
-    },
-    "irmae": {
-        "amp": "model_weights/mapper_amp_irmae_amp_mapper_best.pt",
-        "phase": "model_weights/mapper_phase_irmae_phase_mapper_best.pt",
-        "display": "IRMAE",
-        "color": "#1f77b4",
-    },
-}
+DEFAULT_AMP_CKPT = "model_weights/mapper_amp_irmae_amp_mapper_best.pt"
+DEFAULT_PHASE_CKPT = "model_weights/mapper_phase_irmae_phase_mapper_best.pt"
 
 
 # ---------------------------------------------------------------------------
@@ -78,14 +65,7 @@ DEFAULT_CHECKPOINTS = {
 # ---------------------------------------------------------------------------
 def parse_args():
     p = argparse.ArgumentParser(
-        description="SXS fine-tuning with 7D-stratified train/val/test split (SOAP + CosineAnnealing, f64)."
-    )
-    p.add_argument(
-        "--model",
-        type=str,
-        required=True,
-        choices=["wirmae", "irmae", "both"],
-        help="Model family to fine-tune: 'wirmae', 'irmae', or 'both'",
+        description="IRMAE SXS fine-tuning with 7D-stratified train/val/test split (SOAP + CosineAnnealing, l1mm, f64)."
     )
     p.add_argument(
         "--dataset",
@@ -105,15 +85,11 @@ def parse_args():
     p.add_argument("--weights_dir", type=str, default="model_weights", help="Directory for checkpoints (default: model_weights)")
 
     # Checkpoint overrides
-    p.add_argument("--amp_ckpt", type=str, default=None, help="Override pretrained amplitude ResFull checkpoint (.pt)")
-    p.add_argument("--phase_ckpt", type=str, default=None, help="Override pretrained phase ResFull checkpoint (.pt)")
-    p.add_argument("--wirmae_amp_ckpt", type=str, default=DEFAULT_CHECKPOINTS["wirmae"]["amp"])
-    p.add_argument("--wirmae_phase_ckpt", type=str, default=DEFAULT_CHECKPOINTS["wirmae"]["phase"])
-    p.add_argument("--irmae_amp_ckpt", type=str, default=DEFAULT_CHECKPOINTS["irmae"]["amp"])
-    p.add_argument("--irmae_phase_ckpt", type=str, default=DEFAULT_CHECKPOINTS["irmae"]["phase"])
+    p.add_argument("--amp_ckpt", type=str, default=DEFAULT_AMP_CKPT, help="Pretrained IRMAE amplitude ResFull checkpoint (.pt)")
+    p.add_argument("--phase_ckpt", type=str, default=DEFAULT_PHASE_CKPT, help="Pretrained IRMAE phase ResFull checkpoint (.pt)")
 
     # Stratified Train / Val / Test Split
-    p.add_argument("--val_frac", type=float, default=0.15, help="Validation fraction for early stopping (default: 0.15)")
+    p.add_argument("--val_frac", type=float, default=0.15, help="Validation fraction for best-checkpoint selection (default: 0.15)")
     p.add_argument("--test_frac", type=float, default=0.15, help="Untouched holdout test fraction (default: 0.15)")
     p.add_argument("--seed", type=int, default=42, help="Random seed for stratified split & shuffling (default: 42)")
     p.add_argument("--batch_size", type=int, default=64, help="Mini-batch size (default: 64)")
@@ -127,12 +103,12 @@ def parse_args():
     p.add_argument("--min_lr", type=float, default=1e-7, help="Cosine annealing minimum LR (default: 1e-7)")
     p.add_argument("--weight_decay", type=float, default=1e-5, help="SOAP weight decay (default: 1e-5)")
     p.add_argument("--grad_clip", type=float, default=1.0, help="Global gradient norm clip; <=0 disables (default: 1.0)")
-    p.add_argument("--loss", type=str, default="default", choices=["default", "l1mm"],
-                   help="Loss function: 'default' (RelRMS amp + LogMSE phase) or 'l1mm' (log mismatch + SmoothL1 for both)")
-    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term when --loss=l1mm (default: 10.0)")
+    p.add_argument("--loss", type=str, default="l1mm", choices=["l1mm"],
+                   help="Loss function: 'l1mm' (log mismatch + SmoothL1 for both branches)")
+    p.add_argument("--l1_weight", type=float, default=10.0, help="Weight on SmoothL1 term (default: 10.0)")
     p.add_argument("--l1_mode", type=str, default="weighted", choices=["weighted", "unweighted"],
-                   help="Time weighting for L1 term when --loss=l1mm: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
-    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta when --loss=l1mm; 0.0 = exact L1 (default: 1e-5)")
+                   help="Time weighting for L1 term: 'weighted' (A^2/||A||^2, default) or 'unweighted'")
+    p.add_argument("--l1_beta", type=float, default=1e-5, help="SmoothL1 beta; 0.0 = exact L1 (default: 1e-5)")
     p.add_argument("--log_eps", type=float, default=None, help="Override log_eps (default: from phase ckpt or 1e-11)")
     p.add_argument("--overlap_eps", type=float, default=1e-30, help="eps for TasosOverlapTorch (default: 1e-30)")
     p.add_argument("--no_compile", action="store_true", help="Disable torch.compile")
@@ -140,7 +116,7 @@ def parse_args():
     return p.parse_args()
 
 
-# Loss classes (LogWeightedPhaseMSELoss, L1LogPhaseMismatchLoss, L1LogAmplitudeMismatchLoss) imported from utils_inertial7d
+# Loss classes (L1LogPhaseMismatchLoss, L1LogAmplitudeMismatchLoss) imported from utils_inertial7d
 
 
 # ---------------------------------------------------------------------------
@@ -329,37 +305,32 @@ def print_parameter_coverage(params_np: np.ndarray, tr_idx: np.ndarray, va_idx: 
 
 
 # ---------------------------------------------------------------------------
-# Checkpoint Loader & Model Builder
+# Checkpoint Loader & Model Builder (IRMAE only)
 # ---------------------------------------------------------------------------
-def load_resfull_checkpoint(ckpt_path: str, expected_ae_type: str, expected_branch: str) -> dict:
+def load_resfull_checkpoint(ckpt_path: str, expected_branch: str) -> dict:
     if not os.path.exists(ckpt_path):
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    ae_type = str(ckpt["ae_type"])
+    ae_type = str(ckpt.get("ae_type", "irmae"))
     branch = str(ckpt.get("branch", expected_branch))
-    if ae_type != expected_ae_type:
-        raise ValueError(f"Checkpoint '{ckpt_path}' has ae_type='{ae_type}', expected '{expected_ae_type}'.")
+    if ae_type != "irmae":
+        raise ValueError(f"Checkpoint '{ckpt_path}' has ae_type='{ae_type}', only 'irmae' is supported.")
     if branch != expected_branch:
         raise ValueError(f"Checkpoint '{ckpt_path}' has branch='{branch}', expected '{expected_branch}'.")
     return ckpt
 
 
 def build_resfull_from_ckpt(ckpt: dict, device: torch.device, trainable_decoder: bool = True):
-    ae_type = str(ckpt["ae_type"])
     sample_len = int(ckpt["sample_len"])
     latent_dim = int(ckpt["latent_dim"])
     labels = int(ckpt.get("labels", 7))
     width = int(ckpt.get("mapper_width", 384))
     layers = int(ckpt.get("mapper_layers", 4))
+    ae_neurons = int(ckpt["ae_neurons"])
     dtype = torch.float64 if ckpt.get("f64", True) else torch.float32
 
-    if ae_type == "wirmae":
-        decoder = WideDecoder(sample_len, latent_dim)
-    else:
-        ae_neurons = int(ckpt["ae_neurons"])
-        decoder = NarrowDecoder(sample_len, latent_dim, n=ae_neurons)
-
+    decoder = NarrowDecoder(sample_len, latent_dim, n=ae_neurons)
     model = ResFull(
         decoder=decoder,
         labels=labels,
@@ -395,7 +366,7 @@ def finetune_branch(
     device: torch.device,
 ) -> dict:
     model, dtype = build_resfull_from_ckpt(ckpt, device=device, trainable_decoder=True)
-    exec_model = model if args.no_compile else compile_model(model, f"{ckpt['ae_type']}_{branch}_ft")
+    exec_model = model if args.no_compile else compile_model(model, f"irmae_{branch}_ft")
 
     x_tr_d = x_tr.to(device=device, dtype=dtype)
     y_tr_d = tuple(t.to(device=device, dtype=torch.float64) for t in y_tr)
@@ -726,8 +697,7 @@ def save_report_pdf(
         plt.close(fig)
 
 
-def run_model_split(
-    model_key: str,
+def run_finetune(
     amp_ckpt_path: str,
     phase_ckpt_path: str,
     sxs_data: dict,
@@ -737,12 +707,9 @@ def run_model_split(
     args,
     device: torch.device,
 ) -> dict:
-    spec = DEFAULT_CHECKPOINTS[model_key]
-    display_name = spec["display"]
+    display_name = "IRMAE"
     ts = datetime.now().strftime("%Y%m%d_%H%M")
-    title = args.title or f"{model_key}_sxs_ft_{ts}"
-    if args.model == "both" and args.title:
-        title = f"{args.title}_{model_key}"
+    title = args.title or f"irmae_sxs_ft_{ts}"
 
     print("=" * 88)
     print(f"Running SXS Train/Val/Test Fine-Tuning for {display_name} ({title})")
@@ -751,8 +718,8 @@ def run_model_split(
     print(f"  Split: train={len(tr_idx)}, val={len(va_idx)}, test={len(te_idx)} (seed={args.seed})")
     print("=" * 88)
 
-    amp_ckpt = load_resfull_checkpoint(amp_ckpt_path, model_key, "amplitude")
-    phase_ckpt = load_resfull_checkpoint(phase_ckpt_path, model_key, "phase")
+    amp_ckpt = load_resfull_checkpoint(amp_ckpt_path, "amplitude")
+    phase_ckpt = load_resfull_checkpoint(phase_ckpt_path, "phase")
 
     params_np = sxs_data["params_np"]
     ampl_t = sxs_data["ampl_t"]
@@ -770,34 +737,28 @@ def run_model_split(
     p_sd_p = np.asarray(phase_ckpt["p_sd"], dtype=np.float64).reshape(1, -1)
     x_ph_t = torch.from_numpy((params_np - p_mu_p) / p_sd_p)
 
-    rms_eps = float(amp_ckpt.get("rms_eps", 1e-12))
     mu_ph_t = torch.as_tensor(phase_ckpt["mu_ph"], dtype=torch.float64)
     sd_ph_t = torch.as_tensor(phase_ckpt["sd_ph"], dtype=torch.float64)
     log_eps = float(args.log_eps if args.log_eps is not None else phase_ckpt.get("log_eps", 1e-11))
 
-    if args.loss == "l1mm":
-        amp_loss_fn = L1LogAmplitudeMismatchLoss(
-            l1_weight=args.l1_weight,
-            l1_mode=args.l1_mode,
-            l1_beta=args.l1_beta,
-            log_eps=log_eps,
-        ).to(device)
-        phase_loss_fn = L1LogPhaseMismatchLoss(
-            mu_ph=mu_ph_t,
-            sd_ph=sd_ph_t,
-            l1_weight=args.l1_weight,
-            l1_mode=args.l1_mode,
-            l1_beta=args.l1_beta,
-            log_eps=log_eps,
-        ).to(device)
-        print(
-            f"Fine-tuning losses: L1LogAmplitudeMismatchLoss + L1LogPhaseMismatchLoss "
-            f"(l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={log_eps})"
-        )
-    else:
-        amp_loss_fn = RelativeAmplitudeRMSLoss(rms_eps=rms_eps).to(device)
-        phase_loss_fn = LogWeightedPhaseMSELoss(mu_ph=mu_ph_t, sd_ph=sd_ph_t, log_eps=log_eps).to(device)
-        print(f"Fine-tuning losses: RelativeAmplitudeRMSLoss (rms_eps={rms_eps}) + LogWeightedPhaseMSELoss (log_eps={log_eps})")
+    amp_loss_fn = L1LogAmplitudeMismatchLoss(
+        l1_weight=args.l1_weight,
+        l1_mode=args.l1_mode,
+        l1_beta=args.l1_beta,
+        log_eps=log_eps,
+    ).to(device)
+    phase_loss_fn = L1LogPhaseMismatchLoss(
+        mu_ph=mu_ph_t,
+        sd_ph=sd_ph_t,
+        l1_weight=args.l1_weight,
+        l1_mode=args.l1_mode,
+        l1_beta=args.l1_beta,
+        log_eps=log_eps,
+    ).to(device)
+    print(
+        f"Fine-tuning losses: L1LogAmplitudeMismatchLoss + L1LogPhaseMismatchLoss "
+        f"(l1_weight={args.l1_weight}, l1_mode={args.l1_mode}, l1_beta={args.l1_beta}, log_eps={log_eps})"
+    )
 
     # 1) Zero-shot baseline on all SXS samples
     base_amp_model, amp_dtype = build_resfull_from_ckpt(amp_ckpt, device=device, trainable_decoder=False)
@@ -818,7 +779,7 @@ def run_model_split(
         ("ZS Phase", compute_stats(base_mm["phase"][te_idx])),
     ]))
 
-    # 2) Fine-Tune Amplitude and Phase on train split (early stopping on val split)
+    # 2) Fine-Tune Amplitude and Phase on train split (no early stopping; full epoch schedule)
     print(f"\n--- {display_name} | Amplitude Branch ---")
     amp_res = finetune_branch(
         branch="amplitude",
@@ -894,7 +855,7 @@ def run_model_split(
             "ft_lr": args.lr,
             "ft_decoder_lr": args.lr if args.decoder_lr is None else args.decoder_lr,
             "ft_min_lr": args.min_lr,
-            "ft_loss": args.loss,
+            "ft_loss": "l1mm",
             "l1_weight": args.l1_weight,
             "l1_mode": args.l1_mode,
             "l1_beta": args.l1_beta,
@@ -977,56 +938,10 @@ def run_model_split(
     print(f"  - {pdf_path}")
 
     return {
-        "model_key": model_key,
-        "display": display_name,
-        "color": spec["color"],
         "title": title,
         "base_mm": base_mm,
         "ft_mm": ft_mm,
     }
-
-
-def save_both_comparison_plot(results: list[dict], te_idx: np.ndarray, dataset_name: str, out_path: str):
-    all_mm = np.concatenate(
-        [r["ft_mm"]["joint"][te_idx] for r in results] + [r["base_mm"]["joint"][te_idx] for r in results]
-    )
-    pos = all_mm[all_mm > 0]
-    lo = max(float(np.min(pos)) * 0.7, 1e-12) if len(pos) > 0 else 1e-8
-    hi = min(max(float(np.max(all_mm)) * 1.3, lo * 10.0), 2.5)
-    bins = np.logspace(np.log10(lo), np.log10(hi), 40)
-
-    fig, ax = plt.subplots(figsize=(13.5, 7.2))
-    table_entries = []
-    for r in results:
-        for tag, mm_dict, ls, alpha in [
-            ("ZS Test", r["base_mm"], ":", 0.14),
-            ("FT Test", r["ft_mm"], "-", 0.30),
-        ]:
-            arr = mm_dict["joint"][te_idx]
-            clipped = np.clip(arr, lo, hi)
-            lbl = f"{r['display']} {tag} (Med {np.median(arr):.2e})"
-            ax.hist(clipped, bins=bins, histtype="stepfilled", alpha=alpha, color=r["color"])
-            ax.hist(clipped, bins=bins, histtype="step", linewidth=1.8 if tag == "FT Test" else 1.2, linestyle=ls, color=r["color"], label=lbl)
-            table_entries.append((f"{r['display']} {tag}", compute_stats(arr)))
-
-    ax.set_xscale("log")
-    ax.set_xlabel("Joint Waveform Mismatch  (1 - Overlap)", fontsize=12)
-    ax.set_ylabel(f"Count  (N_test = {len(te_idx):,} SXS waveforms)", fontsize=12)
-    ax.set_title(f"SXS Holdout Test Comparison: WIRMAE vs IRMAE ({dataset_name})", fontsize=13, fontweight="bold")
-    ax.grid(True, which="major", linestyle="--", alpha=0.45)
-    ax.grid(True, which="minor", linestyle=":", alpha=0.25)
-    ax.legend(loc="upper left", fontsize=9.2, framealpha=0.92)
-    ax.text(
-        0.985, 0.97, format_stats_table(table_entries),
-        transform=ax.transAxes, fontsize=8.2, fontfamily="monospace",
-        verticalalignment="top", horizontalalignment="right",
-        bbox=dict(boxstyle="round,pad=0.45", facecolor="white", edgecolor="#bbbbbb", alpha=0.93),
-    )
-    plt.tight_layout()
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    plt.savefig(out_path, dpi=300)
-    plt.close(fig)
-    print(f"\nSaved side-by-side holdout comparison plot: {out_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -1058,33 +973,16 @@ def main():
     )
     print_parameter_coverage(sxs_data["params_np"], tr_idx, va_idx, te_idx)
 
-    models_to_run = ["wirmae", "irmae"] if args.model == "both" else [args.model]
-    results = []
-    for mkey in models_to_run:
-        if args.model != "both":
-            amp_p = args.amp_ckpt or (args.wirmae_amp_ckpt if mkey == "wirmae" else args.irmae_amp_ckpt)
-            ph_p = args.phase_ckpt or (args.wirmae_phase_ckpt if mkey == "wirmae" else args.irmae_phase_ckpt)
-        else:
-            amp_p = args.wirmae_amp_ckpt if mkey == "wirmae" else args.irmae_amp_ckpt
-            ph_p = args.wirmae_phase_ckpt if mkey == "wirmae" else args.irmae_phase_ckpt
-
-        res = run_model_split(
-            model_key=mkey,
-            amp_ckpt_path=amp_p,
-            phase_ckpt_path=ph_p,
-            sxs_data=sxs_data,
-            tr_idx=tr_idx,
-            va_idx=va_idx,
-            te_idx=te_idx,
-            args=args,
-            device=device,
-        )
-        results.append(res)
-
-    if len(results) == 2:
-        ts = datetime.now().strftime("%Y%m%d_%H%M")
-        comp_path = os.path.join(args.out_dir, f"sxs_ft_wirmae_vs_irmae_test_{ts}.png")
-        save_both_comparison_plot(results, te_idx, os.path.basename(args.dataset), comp_path)
+    run_finetune(
+        amp_ckpt_path=args.amp_ckpt,
+        phase_ckpt_path=args.phase_ckpt,
+        sxs_data=sxs_data,
+        tr_idx=tr_idx,
+        va_idx=va_idx,
+        te_idx=te_idx,
+        args=args,
+        device=device,
+    )
 
 
 if __name__ == "__main__":
