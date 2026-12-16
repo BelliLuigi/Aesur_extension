@@ -32,7 +32,7 @@ def get_phase(dataset):
 # SECTION 2: Physics, Overlap & Inertial Waveforms
 # ==============================================================================
 
-def TasosOverlapTorch(h1, h2, dt=2 * 4.925794970773135e-06, eps: float = 1e-12):
+def TasosOverlapTorch(h1, h2, dt=2 * 4.925794970773135e-06, eps: float = 1e-30):
     '''
     dt is 2M_odot in seconds.
     df is the frequency resolution.

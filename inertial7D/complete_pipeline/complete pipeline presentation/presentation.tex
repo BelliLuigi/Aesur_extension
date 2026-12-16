@@ -1,0 +1,352 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Jacquenetta}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning}
+
+% Tune typography slightly for data-rich technical slides while preserving Jacquenetta's look
+\setbeamerfont{frametitle}{size=\fontsize{13.5}{16.5}\selectfont, series=\bfseries}
+\setbeamerfont{block title}{size=\fontsize{9.5}{11.5}\selectfont, series=\bfseries}
+\setbeamerfont{itemize/enumerate body}{size=\fontsize{8.5}{10.2}\selectfont}
+\setbeamerfont{itemize/enumerate subbody}{size=\fontsize{8}{9.8}\selectfont}
+\setlength{\leftmargini}{1.05em}
+\setstretch{1.06}
+
+% === Metadata ===================================================
+\title{AESur7dq3.5: extending AESur3dq8}
+\subtitle{7D Precessing Waveform Surrogate for BBH mergers}
+\author{Luigi Belli}
+\institute{Universitat de Valencia - Università di Padova}
+\date{\today}
+
+\begin{document}
+
+% ============================================================
+% TITLE
+% ============================================================
+\titleframe
+
+% ============================================================
+% PIPELINE OVERVIEW
+% ============================================================
+\begin{frame}{Three-Stage Pipeline Overview}
+  \vspace{-0.15cm}
+  \begin{center}
+  \begin{tikzpicture}[
+    node distance=0.55cm,
+    stage/.style={
+      rectangle, rounded corners=2pt, draw=jqdark, line width=0.9pt,
+      fill=white, text width=3.65cm, minimum height=1.35cm,
+      align=left, inner sep=5pt, font=\scriptsize\setstretch{1.05}
+    },
+    arr/.style={-{Stealth[length=2.2mm]}, line width=1.1pt, color=jqblue}
+  ]
+    \node[stage] (s1) {
+      \textcolor{jqblue}{\textbf{1. IRMAE}}\\[2pt]
+      $q \in [1, 4]$\\
+      NRSur7dq4 ($N_{\text{test}}=10{,}240$)\\
+      Amp $z\!=\!128$, Phase $z\!=\!32$
+    };
+    \node[stage, right=of s1] (s2) {
+      \textcolor{jqblue}{\textbf{2. Mapper + Decoder }}\\[2pt]
+      $q \in [1, 3.5]$\\
+      NRSur7dq4 ($N_{\text{test}}=8{,}572$)\\
+      Pruned $z_A\!=\!98,\,z_\phi\!=\!20$
+    };
+    \node[stage, right=of s2] (s3) {
+      \textcolor{jqblue}{\textbf{3. SXS Finetune }}\\[2pt]
+      Precessing SXS ($q \le 3.5$)\\
+      400 train / 86 val / 86 test 
+    };
+    \draw[arr] (s1) -- (s2);
+    \draw[arr] (s2) -- (s3);
+  \end{tikzpicture}
+  \end{center}
+
+  \vspace{0.1cm}
+  \begin{center}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llcccc}
+    \toprule
+    \textbf{Stage} & \textbf{Test Set} & \textbf{$N_{\text{test}}$} & \textbf{Joint Median} & \textbf{Joint p90} & \textbf{Count $>10^{-3}$} \\
+    \midrule
+    Stage 1  & NRSur, $q\in[1,4]$ & 10,240 & $9.25\times 10^{-7}$ & $1.06\times 10^{-5}$ & 182 (1.78\%) \\
+    Stage 2  & NRSur, $q\in[1,3.5]$ & 8,572 & $1.04\times 10^{-6}$ & $8.91\times 10^{-6}$ & 0 (0.00\%) \\
+    Stage 3  & SXS NR, $q\in[1,3.5]$ & 86 & $2.77\times 10^{-4}$ & $3.68\times 10^{-3}$ & 32 (37.2\%) \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \end{center}
+
+  \begin{highlightbox}[before=\vspace{0.15cm}, top=3pt, bottom=3pt]
+    \footnotesize
+    All three stages run in \textbf{float64} on $L=2048$ uniform time samples ($t \in [-3996, 98]\,M$) with separate amplitude $A(t)$ and phase $\phi(t)$ networks trained using \textbf{SOAP} and \texttt{L1 + MM} loss.
+  \end{highlightbox}
+\end{frame}
+
+\begin{frame}{Dataset: NRSur7dq4v2 ($N = 102{,}400$)}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/nrsur_param_counts.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}{Dataset:SXS ($N = 634$)}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/sxs_param_counts.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+% ============================================================
+% STAGE 1
+% ============================================================
+\section{Stage 1: IRMAE}
+\sectionframe{01}{Stage 1: IRMAE}
+
+\begin{frame}{Architecture, Loss \& Training}
+  \vspace{-0.35cm}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Architecture (Dual Narrow IRMAE)}
+        \begin{itemize}\setlength\itemsep{0.5pt}\setlength\parskip{0pt}
+          \item Symmetric MLP ($n\!=\!192$, GELU, \texttt{f64}):\\
+            $2048\!\to\!384^{\times 3}\!\to\!192^{\times 2}\!\to\!z\!\to\!\text{LM}^{\times 4}\!\to\!\text{Dec}$.
+          \item \textbf{4 bias-free linear matrices} ($z\times z$) enforce implicit low-rank latents.
+          \item \textbf{Amp}: $z\!=\!128$ (2.50M params).
+          \item \textbf{Phase}: $z\!=\!32$ (2.41M).
+        \end{itemize}
+      \end{block}
+
+      \vspace{-0.22cm}
+      \begin{block}{Training Setup}
+        \begin{itemize}\setlength\itemsep{0.5pt}\setlength\parskip{0pt}
+          \item \texttt{NRSur7dq4v2}, full $q \in [1,4]$.
+          \item \textbf{SOAP} (freq 15, $\epsilon\!=\!10^{-14}$), batch 512, clip 1.0.
+          \item 3,000 ep: 50-ep warmup, cos $10^{-3}\!\to\!10^{-7}$.
+          \item WD: $0$ (amp); $10^{-4}$ enc/dec (phase).
+        \end{itemize}
+      \end{block}
+    \end{column}
+
+    \begin{column}{0.49\textwidth}
+      \begin{block}{Loss Function (\texttt{L1MM})}
+        \scriptsize
+        With $w_t\!=\!A_t^2/\|A\|_2^2$, $u\!=\!\hat{A}/\|\hat{A}\|_2$, $v\!=\!A/\|A\|_2$, $\Delta\phi_t\!=\!\hat{\phi}_t\!-\!\phi_t$:
+        \[\scriptstyle
+          \mathcal{L} = \mathbb{E}\!\left[\log(\mathcal{M}+\epsilon)\right]
+            + \lambda\,\mathbb{E}\!\left[\sum_t w_t\,\mathrm{SL1}_\beta(\Delta y_t)\right]
+        \]
+        \[\scriptstyle
+          \mathcal{M}_A = \tfrac{1}{2}\|u-v\|_2^2,\qquad
+          \mathcal{M}_\phi = 2\sum_t w_t \sin^2\!\left(\tfrac{\Delta\phi_t}{2}\right)
+        \]
+        where $\Delta y_t$ is $\Delta A_t$ (amp) or $\Delta\phi_t$ (phase);\\
+        $\lambda\!=\!10.0$, $\beta\!=\!10^{-5}$, $\epsilon\!=\!10^{-11}$ (energy-weighted).
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Test Mismatch Distribution}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/stage1_mismatch_counts.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+% ============================================================
+% STAGE 2
+% ============================================================
+\section{Stage 2: Mapper}
+\sectionframe{02}{Stage 2: Mapper}
+
+\begin{frame}{Architecture, Loss \& Training}
+  \vspace{-0.35cm}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Architecture }
+        \begin{itemize}\setlength\itemsep{1pt}
+          \item \textbf{\texttt{ResMapper}}: 7 std. inputs $(q,\vec{\chi}_1,\vec{\chi}_2)\!\to\!384$, 4 pre-act residual blocks ($h\!\leftarrow\!h + W_i\,\mathrm{GELU}(h)$).
+          \item \textbf{SVD Pruning}: PCA ($\sigma_k/\sigma_0 > 10^{-4}$):
+            \vspace{-0.15cm}
+            \[\scriptstyle
+              W_{\text{new}} = W_{\text{old}} V_r \operatorname{diag}(\sigma_r),\quad
+              b_{\text{new}} = b_{\text{old}} + W_{\text{old}}\mu_z
+            \]
+            \vspace{-0.3cm}
+          \item \textbf{Pruned sizes}: Amp $128\!\to\!98$ (1.85M); Phase $32\!\to\!20$ (1.80M).
+        \end{itemize}
+      \end{block}
+    \end{column}
+
+    \begin{column}{0.49\textwidth}
+      \begin{block}{Loss Function}
+        \begin{itemize}\setlength\itemsep{0.5pt}
+          \item  \texttt{L1MM}: \texttt{Amp} \& \texttt{Phase} exact log-MM + SL1.
+        \end{itemize}
+      \end{block}
+
+      \vspace{-0.22cm}
+      \begin{block}{Two-Phase Training ($q \in [1.0, 3.5]$)}
+        \begin{itemize}\setlength\itemsep{0.5pt}
+          \item \textbf{2a (Frozen)}: 1,500 ep, cos $10^{-3}\!\to\!5\!\times\!10^{-5}$.
+          \item \textbf{2b (Unfrozen)}: 3,000 ep,  cos $10^{-3}\!\to\!10^{-7}$.
+          \item SOAP, batch 512, $\mathrm{wd}\!=\!10^{-5}$, clip 1.0.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Test-Set Mismatch Distribution}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/stage2_mismatch_counts.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+% ============================================================
+% STAGE 3
+% ============================================================
+\section{Stage 3: SXS Fine-Tuning}
+\sectionframe{03}{Stage 3: SXS Finetuning}
+
+\begin{frame}{Architecture, Loss \& Training}
+  \vspace{-0.35cm}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Architecture (Same as Stage 2)}
+        \begin{itemize}\setlength\itemsep{1pt}
+          \item Dual-branch \texttt{ResFull} (\texttt{ResMapper} $7\!\to\!384^{\times 4}\!\to\!z_r$ + pruned \texttt{NarrowDecoder}): Amp $z_A\!=\!98$ (1.85M), Phase $z_\phi\!=\!20$ (1.80M).
+          \item Initialized from Stage 2 \texttt{QR\_pr} best checkpoints; \textbf{mapper and decoder both unfrozen}.
+        \end{itemize}
+      \end{block}
+
+      \vspace{-0.25cm}
+      \begin{block}{Loss Function}
+        \begin{itemize}\setlength\itemsep{0.5pt}
+          \item Same \texttt{L1MM} waveform losses (\texttt{L1LogAmplitudeMismatchLoss} \& \texttt{L1LogPhaseMismatchLoss}).
+        \end{itemize}
+      \end{block}
+    \end{column}
+
+    \begin{column}{0.49\textwidth}
+      \begin{block}{SXS Dataset \& Stratified Training}
+        \begin{itemize}\setlength\itemsep{1pt}
+          \item \textbf{Dataset}: Precessing SXS NR (\texttt{sxs\_dataset\_prec.h5}), $q \in [1.0, 3.5]$ ($N\!=\!572$).
+          \item \textbf{Split}: \textbf{400 train} / \textbf{86 val} / \textbf{86 untouched test}.
+          \item \textbf{Optimizer}: SOAP, batch 64, $\mathrm{wd}\!=\!10^{-5}$, clip 1.0.
+          \item \textbf{Schedule}: \textbf{1,000 epochs}, 30-ep warmup + cosine $10^{-4}\!\to\!10^{-7}$.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{SXS Holdout Test Mismatch Distribution (\texttt{ep1000})}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/stage3_mismatch_counts.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}{NRSur7dq4v2 vs Finetuned NN}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/stage3_nrsur_vs_ft_counts.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+
+\begin{frame}{SXS Test Reconstruction --- Best Waveform}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=0.98\linewidth]{figs/wf_best.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}{SXS Test Reconstruction --- Median Waveform}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=0.98\linewidth]{figs/wf_median.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}{SXS Test Reconstruction --- Worst Waveform}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=0.98\linewidth]{figs/wf_worst.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}{SXS Test Reconstruction --- Random Waveform}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=0.98\linewidth]{figs/wf_random.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+
+% ============================================================
+% CLOSING
+% ============================================================
+\thanksframe
+
+% ============================================================
+% BACKUP: WHY q <= 3.5?
+% ============================================================
+\begin{frame}[noframenumbering]{Backup: Why $q \leq 3.5$?}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/appendix_ae_vs_mapper_tail.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}[noframenumbering]{Backup: Tail Population Comparison}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[height=5.75cm]{figs/appendix_tail_population.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}[noframenumbering]{Backup: Tail Diagnostics: Worst Case}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/appendix_tail_rank_1.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}[noframenumbering]{Backup: Tail Diagnostics: 70th Worst Case }
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/appendix_tail_rank_70.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\begin{frame}[noframenumbering]{Backup: Tail Diagnostics: 150th Worst Case}
+  \vspace{-0.2cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/appendix_tail_rank_150.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+\end{frame}
+
+\end{document}
