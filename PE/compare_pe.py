@@ -91,40 +91,84 @@ def _best_batch_stats(bench):
     return float(entry["waveform_pts_per_s"]), float(entry["likelihood_pts_per_s"])
 
 
-def plot_overlaid_corner(posteriors, params, labels, truths, out_path, title):
-    fig = None
-    handles = []
+def plot_overlaid_corner(posteriors, params, labels, truths, out_path, title, info_lines=None):
+    datasets = []
+    present = []
     for m in MODELS:
         if m not in posteriors:
             continue
         df = posteriors[m]
         if not all(p in df.columns for p in params):
             continue
-        data = df[params].to_numpy(dtype=np.float64)
+        datasets.append(df[params].to_numpy(dtype=np.float64))
+        present.append(m)
+
+    if not datasets:
+        return
+
+    # Shared axis ranges across all models (plus truths) so no contours clip
+    ranges = []
+    for col_i in range(len(params)):
+        vals = np.concatenate([d[:, col_i] for d in datasets])
+        lo, hi = np.percentile(vals, [0.5, 99.5])
+        if truths is not None and truths[col_i] is not None:
+            lo = min(lo, float(truths[col_i]))
+            hi = max(hi, float(truths[col_i]))
+        pad = 0.08 * max(hi - lo, 1e-6)
+        ranges.append((lo - pad, hi + pad))
+
+    fig = None
+    handles = []
+    for m, data in zip(present, datasets):
         fig = corner.corner(
             data,
             fig=fig,
             labels=labels,
+            range=ranges,
             truths=truths,
             truth_color="#111111",
             color=COLORS[m],
             smooth=1.0,
             bins=30,
-            levels=(0.5, 0.9),
+            levels=(0.68, 0.95),
             plot_datapoints=False,
             plot_density=False,
             fill_contours=True,
-            hist_kwargs={"density": True, "linewidth": 1.6},
-            contour_kwargs={"linewidths": 1.4},
+            hist_kwargs={"density": True, "linewidth": 1.8},
+            contour_kwargs={"linewidths": 1.5},
         )
-        handles.append(plt.Line2D([0], [0], color=COLORS[m], lw=2.2, label=DISPLAY_NAMES[m]))
+        handles.append(plt.Line2D([0], [0], color=COLORS[m], lw=2.4, label=DISPLAY_NAMES[m]))
+
+    if truths is not None:
+        handles.append(plt.Line2D([0], [0], color="#111111", lw=1.6, ls="-", label="Injected NR truth"))
+    handles.append(
+        plt.Line2D([0], [0], color="#666666", lw=0, marker="s", markersize=7, alpha=0.55,
+                   label=r"Inner contour: 68% CR ($1\sigma$)")
+    )
+    handles.append(
+        plt.Line2D([0], [0], color="#666666", lw=0, marker="s", markersize=7, alpha=0.22,
+                   label=r"Outer contour: 95% CR ($2\sigma$)")
+    )
 
     if fig is not None:
-        fig.suptitle(title, fontsize=13, fontweight="bold", y=1.01)
-        fig.legend(handles=handles, loc="upper right", frameon=True, fontsize=10)
-        fig.savefig(out_path, dpi=180, bbox_inches="tight")
+        fig.suptitle(title, fontsize=14, fontweight="bold", y=1.01)
+        fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(0.98, 0.97), frameon=True, fontsize=10.5)
+        if info_lines:
+            fig.text(
+                0.98,
+                0.73,
+                "\n".join(info_lines),
+                ha="right",
+                va="top",
+                fontsize=9.5,
+                family="monospace",
+                bbox=dict(boxstyle="round,pad=0.45", facecolor="#F8F9FA", edgecolor="#CCCCCC", alpha=0.95),
+            )
+        fig.savefig(out_path, dpi=200, bbox_inches="tight")
+        pdf_path = os.path.splitext(out_path)[0] + ".pdf"
+        fig.savefig(pdf_path, bbox_inches="tight")
         plt.close(fig)
-        print(f"Saved corner plot: {out_path}")
+        print(f"Saved corner plot: {out_path} (and {pdf_path})")
 
 
 def plot_timing_bar(benchmarks, out_path):
@@ -168,6 +212,11 @@ def main():
     parser = argparse.ArgumentParser(description="Compare batched PE results and timing benchmarks.")
     parser.add_argument("--outdir", default="PE/out", help="Directory containing Bilby outputs.")
     parser.add_argument("--mode", default="injection", choices=["injection", "real"])
+    parser.add_argument(
+        "--q-gt-one",
+        action="store_true",
+        help="Plot q = m_1/m_2 >= 1 instead of LVK/Bilby mass ratio q = m_2/m_1 <= 1.",
+    )
     args = parser.parse_args()
 
     posteriors = {}
@@ -248,27 +297,53 @@ def main():
     print(f"\nSaved summary: {summary_path}")
 
     if posteriors:
-        intrinsic_params = ["chirp_mass", "q_sur", "chi_eff", "chi_p"]
-        intrinsic_labels = [r"$\mathcal{M}_c\,[M_\odot]$", r"$q = m_1/m_2$", r"$\chi_{\mathrm{eff}}$", r"$\chi_p$"]
-        truths_int = [inj_truths[p] for p in intrinsic_params] if inj_truths else None
-        plot_overlaid_corner(
-            posteriors, intrinsic_params, intrinsic_labels, truths_int,
-            os.path.join(args.outdir, f"{args.mode}_corner_intrinsic.png"),
-            f"Intrinsic Posterior Comparison ({args.mode})",
-        )
+        q_col = "q_sur" if args.q_gt_one else "mass_ratio"
+        q_lbl = r"$q = m_1/m_2$" if args.q_gt_one else r"$q = m_2/m_1$"
+        corner_params = ["chirp_mass", q_col, "luminosity_distance", "chi_eff", "chi_p"]
+        corner_labels = [
+            r"$\mathcal{M}_c\,[M_\odot]$",
+            q_lbl,
+            r"$d_L\,[\mathrm{Mpc}]$",
+            r"$\chi_{\mathrm{eff}}$",
+            r"$\chi_p$",
+        ]
+        truths = [inj_truths[p] for p in corner_params] if inj_truths else None
 
-        extrinsic_params = ["luminosity_distance", "theta_jn", "geocent_time"]
-        extrinsic_labels = [r"$d_L\,[\mathrm{Mpc}]$", r"$\theta_{JN}$", r"$t_c\,[\mathrm{s}]$"]
-        if any(
-            all(p in posteriors[m].columns and np.std(posteriors[m][p]) > 1e-9 for p in extrinsic_params)
-            for m in present_p
-        ):
-            truths_ext = [inj_truths[p] for p in extrinsic_params] if inj_truths else None
-            plot_overlaid_corner(
-                posteriors, extrinsic_params, extrinsic_labels, truths_ext,
-                os.path.join(args.outdir, f"{args.mode}_corner_extrinsic.png"),
-                f"Extrinsic Posterior Comparison ({args.mode})",
-            )
+        # Build concise waveform & injection metadata box for the corner plot
+        info_lines = []
+        ref_bench = next((benchmarks[m] for m in MODELS if m in benchmarks), None)
+        if ref_bench:
+            dmeta = ref_bench.get("data_meta", {})
+            if dmeta.get("sxs_name"):
+                info_lines.append(f"Waveform : {dmeta['sxs_name']} (2,2)-only")
+            elif dmeta.get("event_name"):
+                info_lines.append(f"Event    : {dmeta['event_name']} (2,2)-only")
+            if "network_snr" in dmeta:
+                ifos_str = "+".join(dmeta.get("optimal_snrs", {}).keys())
+                info_lines.append(f"Net SNR  : {dmeta['network_snr']:.1f} ({ifos_str})")
+            if ref_bench.get("sampler"):
+                info_lines.append(f"Sampler  : {ref_bench['sampler']}")
+        if inj_truths:
+            info_lines.append("─" * 28)
+            if "total_mass" in inj_truths:
+                info_lines.append(f"M_tot    = {inj_truths['total_mass']:.1f} Msun")
+            info_lines.append(f"M_c      = {inj_truths['chirp_mass']:.2f} Msun")
+            info_lines.append(f"q (m2/1) = {inj_truths['mass_ratio']:.3f} (1/q={inj_truths['q_sur']:.2f})")
+            info_lines.append(f"d_L      = {inj_truths['luminosity_distance']:.0f} Mpc")
+            if "theta_jn" in inj_truths:
+                info_lines.append(f"theta_JN = {np.degrees(inj_truths['theta_jn']):.1f} deg")
+            info_lines.append(f"chi_eff  = {inj_truths['chi_eff']:+.3f}")
+            info_lines.append(f"chi_p    = {inj_truths['chi_p']:.3f}")
+
+        plot_overlaid_corner(
+            posteriors,
+            corner_params,
+            corner_labels,
+            truths,
+            os.path.join(args.outdir, f"{args.mode}_corner_summary.png"),
+            f"Posterior Comparison: NRSur7dq4 vs NRSur7dq4v2 vs Finetuned SXS ({args.mode})",
+            info_lines=info_lines,
+        )
 
     plot_timing_bar(benchmarks, os.path.join(args.outdir, f"{args.mode}_timing_benchmark.png"))
 

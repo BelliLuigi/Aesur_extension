@@ -24,7 +24,6 @@ import numpy as np
 import torch
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PIPELINE_DIR = os.path.join(REPO_ROOT, "inertial7D", "complete_pipeline")
 SXS_H5_PATH = os.path.join(REPO_ROOT, "datasets", "sxs_dataset_prec.h5")
 SXS_REF_NPZ = os.path.join(
     REPO_ROOT, "runs", "finetune_l1mm_definitive_QR_pr_ep1000_mismatches.npz"
@@ -36,8 +35,13 @@ FT_PHASE_CKPT = os.path.join(
     REPO_ROOT, "model_weights", "finetune_l1mm_definitive_QR_pr_ep1000_phase_best.pt"
 )
 
-if PIPELINE_DIR not in sys.path:
-    sys.path.insert(0, PIPELINE_DIR)
+for _cand in (
+    os.path.join(REPO_ROOT, "complete_pipeline"),
+    os.path.join(REPO_ROOT, "inertial7D", "complete_pipeline"),
+    REPO_ROOT,
+):
+    if os.path.isdir(_cand) and _cand not in sys.path:
+        sys.path.insert(0, _cand)
 from models_mlp import NarrowDecoder, ResFull  # noqa: E402
 
 MTSUN_SI = 4.925490947641267e-6       # G * M_sun / c^3 [s]
