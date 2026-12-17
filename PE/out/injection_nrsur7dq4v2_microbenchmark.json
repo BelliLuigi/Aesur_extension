@@ -1,0 +1,44 @@
+{
+  "label": "injection_nrsur7dq4v2",
+  "model": "nrsur7dq4v2",
+  "device": "cpu",
+  "workers": 6,
+  "load_time_s": 3.41000150400032,
+  "marginalize": {
+    "time": true,
+    "distance": true,
+    "phase": false
+  },
+  "microbenchmark": {
+    "1": {
+      "batch_size": 1,
+      "waveform_total_s": 0.01452478700048232,
+      "waveform_ms_per_point": 14.52478700048232,
+      "waveform_pts_per_s": 68.84782544258951,
+      "likelihood_total_s": 0.024692784001672408,
+      "likelihood_ms_per_point": 24.692784001672408,
+      "likelihood_pts_per_s": 40.497661176328734,
+      "n_finite_logL": 1
+    },
+    "32": {
+      "batch_size": 32,
+      "waveform_total_s": 0.16660962700007076,
+      "waveform_ms_per_point": 5.206550843752211,
+      "waveform_pts_per_s": 192.0657321919724,
+      "likelihood_total_s": 0.2763468369994371,
+      "likelihood_ms_per_point": 8.635838656232409,
+      "likelihood_pts_per_s": 115.79651262686674,
+      "n_finite_logL": 32
+    },
+    "256": {
+      "batch_size": 256,
+      "waveform_total_s": 1.26231666700005,
+      "waveform_ms_per_point": 4.930924480468946,
+      "waveform_pts_per_s": 202.80172692989552,
+      "likelihood_total_s": 2.390124129000469,
+      "likelihood_ms_per_point": 9.336422378908082,
+      "likelihood_pts_per_s": 107.10740789310267,
+      "n_finite_logL": 256
+    }
+  }
+}
