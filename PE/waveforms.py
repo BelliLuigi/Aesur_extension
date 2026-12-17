@@ -255,6 +255,13 @@ class FinetunedSXSModel:
         self.m_p.load_state_dict(ck_p["model"])
         self.m_p.eval()
 
+        if hasattr(torch, "compile"):
+            try:
+                self.m_a = torch.compile(self.m_a, dynamic=True)
+                self.m_p = torch.compile(self.m_p, dynamic=True)
+            except Exception as exc:
+                print(f"[finetuned_sxs] torch.compile skipped ({exc}); using eager mode")
+
         self.p_mu_a = torch.as_tensor(
             np.asarray(ck_a["p_mu"], dtype=np.float64).reshape(1, -1),
             device=self.device, dtype=self.dtype,

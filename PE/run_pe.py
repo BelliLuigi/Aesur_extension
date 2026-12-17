@@ -235,8 +235,11 @@ def build_priors(injection=None, trigger_time=None, fix_extrinsic=False):
 
     if injection is not None:
         mc0 = injection["chirp_mass"]
+        mc_min = max(5.0, mc0 - 12.0)
+        mc_max = mc0 + 12.0
+        assert mc_min < mc0 < mc_max, f"Injected chirp_mass={mc0} outside prior [{mc_min}, {mc_max}]"
         priors["chirp_mass"] = bilby.gw.prior.UniformInComponentsChirpMass(
-            max(18.0, mc0 - 12.0), mc0 + 12.0, name="chirp_mass"
+            mc_min, mc_max, name="chirp_mass"
         )
         t0 = injection["geocent_time"]
     else:
@@ -519,6 +522,12 @@ def main():
             cfg["sxs_test_idx"] = args.sxs_test_idx
         if args.total_mass is not None:
             cfg["total_mass"] = args.total_mass
+        if cfg["total_mass"] < 65.0:
+            print(
+                f"WARNING: total_mass={cfg['total_mass']} M_sun < 65 M_sun — "
+                f"a 4000 M waveform starts above f_min={cfg['minimum_frequency']} Hz (in-band truncation). "
+                f"Recommended: --total-mass >= 75."
+            )
         if args.distance is not None:
             cfg["luminosity_distance"] = args.distance
         if args.inclination_deg is not None:
