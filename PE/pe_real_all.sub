@@ -1,0 +1,42 @@
+universe        = vanilla
+executable      = PE/pe.sh
+
+# Submits all 18 real-event PE jobs (6 events x 3 models) with nessai:
+#   condor_submit PE/pe_real_all.sub
+sampler         = $(sampler:nessai)
+workers         = $(workers:8)
+threads         = $(threads:4)
+
+arguments       = --model $(model) --mode real --event $(event) --sampler $(sampler) --device cuda --workers $(workers) --threads $(threads) --marginalize time distance phase --outdir PE/out/$(event)
+
+log             = PE/condor_logs/real_$(event)_$(model)_$(sampler)_$(Cluster).log
+output          = PE/condor_logs/real_$(event)_$(model)_$(sampler)_$(Cluster).$(Process).out
+error           = PE/condor_logs/real_$(event)_$(model)_$(sampler)_$(Cluster).$(Process).err
+
+getenv          = True
+request_cpus    = 8
+request_memory  = 16384
+request_gpus    = 1
+requirements    = (Target.CUDACapability >= 7.0) || (Target.GPUs_Capability >= 7.0) || regexp("V100|A100|H100", Target.CUDADeviceName)
+rank            = Target.CUDACapability
+
+queue event, model from (
+    GW150914,        finetuned_sxs
+    GW150914,        nrsur7dq4v2
+    GW150914,        nrsur7dq4
+    GW190517_055101, finetuned_sxs
+    GW190517_055101, nrsur7dq4v2
+    GW190517_055101, nrsur7dq4
+    GW190519_153544, finetuned_sxs
+    GW190519_153544, nrsur7dq4v2
+    GW190519_153544, nrsur7dq4
+    GW190929_012149, finetuned_sxs
+    GW190929_012149, nrsur7dq4v2
+    GW190929_012149, nrsur7dq4
+    GW191109_010717, finetuned_sxs
+    GW191109_010717, nrsur7dq4v2
+    GW191109_010717, nrsur7dq4
+    GW200129_065458, finetuned_sxs
+    GW200129_065458, nrsur7dq4v2
+    GW200129_065458, nrsur7dq4
+)

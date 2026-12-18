@@ -1,20 +1,21 @@
 universe        = vanilla
 executable      = PE/pe.sh
 
-# CLI overrides: condor_submit PE/pe.sub model=finetuned_sxs sampler=pocomc mode=injection
+# CLI overrides: condor_submit PE/pe.sub mode=real event=GW150914 model=finetuned_sxs sampler=nessai
 model           = $(model:finetuned_sxs)
 mode            = $(mode:injection)
+event           = $(event:GW191109_010717)
 sampler         = $(sampler:pocomc)
 workers         = $(workers:8)
 threads         = $(threads:4)
 outdir          = $(outdir:PE/out)
 extra_args      = $(extra_args:)
 
-arguments       = --model $(model) --mode $(mode) --sampler $(sampler) --device cuda --workers $(workers) --threads $(threads) --marginalize time distance phase --outdir $(outdir) $(extra_args)
+arguments       = --model $(model) --mode $(mode) --event $(event) --sampler $(sampler) --device cuda --workers $(workers) --threads $(threads) --marginalize time distance phase --outdir $(outdir) $(extra_args)
 
-log             = PE/condor_logs/$(mode)_$(model)_$(sampler)_$(Cluster).log
-output          = PE/condor_logs/$(mode)_$(model)_$(sampler)_$(Cluster).$(Process).out
-error           = PE/condor_logs/$(mode)_$(model)_$(sampler)_$(Cluster).$(Process).err
+log             = PE/condor_logs/$(mode)_$(event)_$(model)_$(sampler)_$(Cluster).log
+output          = PE/condor_logs/$(mode)_$(event)_$(model)_$(sampler)_$(Cluster).$(Process).out
+error           = PE/condor_logs/$(mode)_$(event)_$(model)_$(sampler)_$(Cluster).$(Process).err
 
 getenv          = True
 request_cpus    = 8

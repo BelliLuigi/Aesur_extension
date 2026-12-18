@@ -213,6 +213,11 @@ def main():
     parser.add_argument("--outdir", default="PE/out", help="Directory containing Bilby outputs.")
     parser.add_argument("--mode", default="injection", choices=["injection", "real"])
     parser.add_argument(
+        "--event",
+        default=None,
+        help="Real event name (e.g. GW191109_010717). Auto-detected from --outdir if omitted.",
+    )
+    parser.add_argument(
         "--q-gt-one",
         action="store_true",
         help="Plot q = m_1/m_2 >= 1 instead of LVK/Bilby mass ratio q = m_2/m_1 <= 1.",
@@ -223,8 +228,23 @@ def main():
     benchmarks = {}
     inj_truths = None
 
+    def _find_label(model_name):
+        candidates = []
+        if args.mode == "real" and args.event:
+            candidates.append(f"real_{args.event}_{model_name}")
+        if args.mode == "real":
+            base = os.path.basename(os.path.normpath(args.outdir))
+            if base.startswith("GW"):
+                candidates.append(f"real_{base}_{model_name}")
+        candidates.append(f"{args.mode}_{model_name}")
+        for cand in candidates:
+            for suffix in ("_result.json", "_benchmark.json", "_microbenchmark.json"):
+                if os.path.exists(os.path.join(args.outdir, f"{cand}{suffix}")):
+                    return cand
+        return candidates[0]
+
     for m in MODELS:
-        label = f"{args.mode}_{m}"
+        label = _find_label(m)
         res_path = os.path.join(args.outdir, f"{label}_result.json")
         bench_path = os.path.join(args.outdir, f"{label}_benchmark.json")
         micro_path = os.path.join(args.outdir, f"{label}_microbenchmark.json")
