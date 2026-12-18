@@ -30,15 +30,68 @@ from scipy.stats import gaussian_kde  # noqa: E402
 from waveforms import convert_precessing_bbh_parameters  # noqa: E402
 
 MODELS = ["nrsur7dq4", "nrsur7dq4v2", "finetuned_sxs"]
+# Colorblind-safe Okabe-Ito scientific palette
 COLORS = {
-    "nrsur7dq4": "#1F77B4",
-    "nrsur7dq4v2": "#E67E22",
-    "finetuned_sxs": "#27AE60",
+    "nrsur7dq4": "#0072B2",
+    "nrsur7dq4v2": "#D55E00",
+    "finetuned_sxs": "#009E73",
 }
 DISPLAY_NAMES = {
     "nrsur7dq4": "NRSur7dq4",
     "nrsur7dq4v2": "NRSur7dq4v2",
     "finetuned_sxs": "Finetuned SXS",
+}
+
+# Published GWTC-1 / GWTC-2.1 / GWTC-3 detector-frame medians and 90% CIs: (med, err_minus, err_plus)
+GWOSC_REFERENCE = {
+    "GW150914": {
+        "chirp_mass":          (31.0,  1.5,    1.5),
+        "q_sur":               (1.16,  0.14,   0.24),
+        "mass_ratio":          (0.86,  0.15,   0.12),
+        "luminosity_distance": (440.0, 170.0,  150.0),
+        "chi_eff":             (-0.01, 0.13,   0.12),
+        "chi_p":               (0.31,  0.24,   0.44),
+    },
+    "GW200129_065458": {
+        "chirp_mass":          (32.1,  1.5,    1.8),
+        "q_sur":               (1.27,  0.24,   0.58),
+        "mass_ratio":          (0.79,  0.25,   0.18),
+        "luminosity_distance": (890.0, 370.0,  260.0),
+        "chi_eff":             (0.11,  0.16,   0.11),
+        "chi_p":               (0.65,  0.35,   0.28),
+    },
+    "GW191109_010717": {
+        "chirp_mass":          (59.4,  8.5,    10.5),
+        "q_sur":               (1.37,  0.31,   0.67),
+        "mass_ratio":          (0.73,  0.24,   0.21),
+        "luminosity_distance": (1290.0, 650.0, 1130.0),
+        "chi_eff":             (-0.29, 0.31,   0.42),
+        "chi_p":               (0.63,  0.37,   0.30),
+    },
+    "GW190519_153544": {
+        "chirp_mass":          (64.5,  9.5,    9.5),
+        "q_sur":               (1.60,  0.45,   0.78),
+        "mass_ratio":          (0.62,  0.20,   0.25),
+        "luminosity_distance": (2530.0, 920.0, 1830.0),
+        "chi_eff":             (0.33,  0.24,   0.20),
+        "chi_p":               (0.45,  0.31,   0.38),
+    },
+    "GW190517_055101": {
+        "chirp_mass":          (35.6,  4.0,    4.5),
+        "q_sur":               (1.54,  0.43,   0.79),
+        "mass_ratio":          (0.65,  0.22,   0.25),
+        "luminosity_distance": (1860.0, 840.0, 1620.0),
+        "chi_eff":             (0.52,  0.19,   0.19),
+        "chi_p":               (0.49,  0.29,   0.32),
+    },
+    "GW190929_012149": {
+        "chirp_mass":          (53.5,  9.5,    14.0),
+        "q_sur":               (2.47,  0.95,   1.53),
+        "mass_ratio":          (0.40,  0.15,   0.26),
+        "luminosity_distance": (3100.0, 1300.0, 2500.0),
+        "chi_eff":             (-0.03, 0.28,   0.23),
+        "chi_p":               (0.41,  0.31,   0.42),
+    },
 }
 
 
@@ -91,7 +144,62 @@ def _best_batch_stats(bench):
     return float(entry["waveform_pts_per_s"]), float(entry["likelihood_pts_per_s"])
 
 
-def plot_overlaid_corner(posteriors, params, labels, truths, out_path, title, info_lines=None):
+def _draw_reference_panel(fig, meta_rows, ref_header, ref_rows):
+    """Draw a publication-style LaTeX metadata + reference parameter card in the upper-right empty space."""
+    if not meta_rows and not ref_rows:
+        return
+
+    # Strictly inside columns 3-4 with clean margin from the (2,2) diagonal histogram
+    ax = fig.add_axes([0.625, 0.485, 0.355, 0.305])
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.0)
+    ax.axis("off")
+
+    from matplotlib.patches import FancyBboxPatch
+    card = FancyBboxPatch(
+        (0.02, 0.02), 0.96, 0.96,
+        boxstyle="round,pad=0.015,rounding_size=0.025",
+        facecolor="#FAFAFB",
+        edgecolor="#C8CDD5",
+        linewidth=0.9,
+        clip_on=False,
+        zorder=0,
+    )
+    ax.add_patch(card)
+
+    y = 0.93
+    dy_meta = 0.078
+    for key, val in meta_rows:
+        ax.text(0.055, y, key, fontsize=8.7, fontweight="bold", color="#333942", va="top", ha="left")
+        ax.text(0.36, y, val, fontsize=8.7, color="#1A1D21", va="top", ha="left")
+        y -= dy_meta
+
+    if ref_rows:
+        y -= 0.014
+        ax.plot([0.05, 0.95], [y, y], color="#C8CDD5", lw=0.8)
+        y -= 0.032
+        ax.text(0.055, y, ref_header, fontsize=8.8, fontweight="bold", color="#1A1D21", va="top", ha="left")
+        y -= 0.082
+        dy_row = min(0.084, (y - 0.04) / max(len(ref_rows), 1))
+        for sym, val_str in ref_rows:
+            ax.text(0.06, y, sym, fontsize=9.0, color="#22262B", va="top", ha="left")
+            ax.text(0.945, y, val_str, fontsize=8.8, color="#111315", va="top", ha="right")
+            y -= dy_row
+
+
+def plot_overlaid_corner(
+    posteriors,
+    params,
+    labels,
+    truths,
+    out_path,
+    title,
+    meta_rows=None,
+    ref_header=None,
+    ref_rows=None,
+    gwosc_ref=None,
+    truth_label="Injected NR truth",
+):
     datasets = []
     present = []
     for m in MODELS:
@@ -106,67 +214,164 @@ def plot_overlaid_corner(posteriors, params, labels, truths, out_path, title, in
     if not datasets:
         return
 
-    # Shared axis ranges across all models (plus truths) so no contours clip
+    # Publication-grade rcParams scoped locally
+    rc_style = {
+        "font.family": "serif",
+        "mathtext.fontset": "stix",
+        "axes.linewidth": 0.85,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "xtick.labelsize": 9.5,
+        "ytick.labelsize": 9.5,
+        "axes.labelsize": 11.5,
+    }
+
+    # Shared axis ranges across all models (plus exact truths or GWOSC medians)
     ranges = []
-    for col_i in range(len(params)):
+    for col_i, pname in enumerate(params):
         vals = np.concatenate([d[:, col_i] for d in datasets])
         lo, hi = np.percentile(vals, [0.5, 99.5])
         if truths is not None and truths[col_i] is not None:
             lo = min(lo, float(truths[col_i]))
             hi = max(hi, float(truths[col_i]))
-        pad = 0.08 * max(hi - lo, 1e-6)
+        if gwosc_ref is not None and pname in gwosc_ref:
+            med = float(gwosc_ref[pname][0])
+            lo = min(lo, med)
+            hi = max(hi, med)
+        pad = 0.09 * max(hi - lo, 1e-6)
         ranges.append((lo - pad, hi + pad))
 
-    fig = None
-    handles = []
-    for m, data in zip(present, datasets):
-        fig = corner.corner(
-            data,
-            fig=fig,
-            labels=labels,
-            range=ranges,
-            truths=truths,
-            truth_color="#111111",
-            color=COLORS[m],
-            smooth=1.0,
-            bins=30,
-            levels=(0.68, 0.95),
-            plot_datapoints=False,
-            plot_density=False,
-            fill_contours=True,
-            hist_kwargs={"density": True, "linewidth": 1.8},
-            contour_kwargs={"linewidths": 1.5},
-        )
-        handles.append(plt.Line2D([0], [0], color=COLORS[m], lw=2.4, label=DISPLAY_NAMES[m]))
-
-    if truths is not None:
-        handles.append(plt.Line2D([0], [0], color="#111111", lw=1.6, ls="-", label="Injected NR truth"))
-    handles.append(
-        plt.Line2D([0], [0], color="#666666", lw=0, marker="s", markersize=7, alpha=0.55,
-                   label=r"Inner contour: 68% CR ($1\sigma$)")
-    )
-    handles.append(
-        plt.Line2D([0], [0], color="#666666", lw=0, marker="s", markersize=7, alpha=0.22,
-                   label=r"Outer contour: 95% CR ($2\sigma$)")
-    )
-
-    if fig is not None:
-        fig.suptitle(title, fontsize=14, fontweight="bold", y=1.01)
-        fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(0.98, 0.97), frameon=True, fontsize=10.5)
-        if info_lines:
-            fig.text(
-                0.98,
-                0.73,
-                "\n".join(info_lines),
-                ha="right",
-                va="top",
-                fontsize=9.5,
-                family="monospace",
-                bbox=dict(boxstyle="round,pad=0.45", facecolor="#F8F9FA", edgecolor="#CCCCCC", alpha=0.95),
+    with plt.rc_context(rc_style):
+        fig = None
+        model_handles = []
+        for m, data in zip(present, datasets):
+            fig = corner.corner(
+                data,
+                fig=fig,
+                labels=labels,
+                label_kwargs={"fontsize": 11.5},
+                range=ranges,
+                truths=truths,
+                truth_color="#1A1A1A",
+                color=COLORS[m],
+                smooth=1.0,
+                bins=32,
+                levels=(0.68, 0.95),
+                plot_datapoints=False,
+                plot_density=False,
+                fill_contours=False,
+                hist_kwargs={"density": True, "linewidth": 1.65, "alpha": 0.92},
+                contour_kwargs={"linewidths": 1.55, "alpha": 0.92},
+                max_n_ticks=4,
             )
-        fig.savefig(out_path, dpi=200, bbox_inches="tight")
+            model_handles.append(
+                plt.Line2D([0], [0], color=COLORS[m], lw=2.3, label=DISPLAY_NAMES[m])
+            )
+
+        if fig is None:
+            return
+
+        ndim = len(params)
+        axes = np.array(fig.axes).reshape((ndim, ndim))
+
+        # Clean up spines and ticks across all panels
+        for i in range(ndim):
+            for j in range(ndim):
+                ax = axes[i, j]
+                if j > i:
+                    continue
+                ax.tick_params(which="both", top=(i > j), right=(i > j), length=3.5, width=0.75)
+                if i == j:
+                    ax.spines["top"].set_visible(False)
+                    ax.spines["right"].set_visible(False)
+
+        # Refine exact truth crosshairs & add clean center dot on 2D panels
+        if truths is not None:
+            for i in range(ndim):
+                for j in range(i):
+                    if truths[j] is not None and truths[i] is not None:
+                        axes[i, j].plot(
+                            truths[j], truths[i],
+                            marker="o", markersize=4.8,
+                            markerfacecolor="#1A1A1A", markeredgecolor="white",
+                            markeredgewidth=0.7, linestyle="none", zorder=8,
+                        )
+
+        # Overlay GWOSC published medians + 90% CIs on real-event corner plots
+        ref_handles = []
+        if gwosc_ref is not None:
+            for i, p_i in enumerate(params):
+                if p_i not in gwosc_ref:
+                    continue
+                med_i, lo_i, hi_i = gwosc_ref[p_i]
+                ax_diag = axes[i, i]
+                ax_diag.axvspan(med_i - lo_i, med_i + hi_i, color="#2B303A", alpha=0.11, zorder=0)
+                ax_diag.axvline(med_i, color="#1A1D21", lw=1.45, ls="--", zorder=6)
+                for j in range(i):
+                    p_j = params[j]
+                    if p_j not in gwosc_ref:
+                        continue
+                    med_j, lo_j, hi_j = gwosc_ref[p_j]
+                    axes[i, j].errorbar(
+                        med_j, med_i,
+                        xerr=[[lo_j], [hi_j]],
+                        yerr=[[lo_i], [hi_i]],
+                        fmt="D",
+                        color="#1A1D21",
+                        markerfacecolor="#1A1D21",
+                        markeredgecolor="white",
+                        markeredgewidth=0.75,
+                        markersize=5.4,
+                        ecolor="#1A1D21",
+                        elinewidth=1.1,
+                        capsize=2.2,
+                        alpha=0.82,
+                        zorder=7,
+                    )
+            ref_handles.append(
+                plt.Line2D(
+                    [0], [0], color="#1A1D21", lw=1.4, ls="--", marker="D",
+                    markersize=5.2, markeredgecolor="white", label="GWOSC median & 90% CI",
+                )
+            )
+        elif truths is not None:
+            ref_handles.append(
+                plt.Line2D(
+                    [0], [0], color="#1A1A1A", lw=1.4, ls="-", marker="o",
+                    markersize=4.8, markeredgecolor="white", label=truth_label,
+                )
+            )
+
+        contour_handle = plt.Line2D(
+            [0], [0], color="#555A64", lw=1.1, ls="-", alpha=0.75,
+            label="Contours: 68% & 95% CR",
+        )
+        all_handles = model_handles + ref_handles + [contour_handle]
+
+        fig.suptitle(title, fontsize=13.5, fontweight="bold", y=0.995)
+
+        # Crisp scientific legend anchored neatly above the reference card in upper-right empty space
+        leg = fig.legend(
+            handles=all_handles,
+            loc="upper left",
+            bbox_to_anchor=(0.625, 0.955),
+            frameon=True,
+            fancybox=True,
+            framealpha=0.98,
+            facecolor="#FAFAFB",
+            edgecolor="#C8CDD5",
+            fontsize=9.2,
+            handlelength=2.0,
+            borderpad=0.6,
+            labelspacing=0.42,
+        )
+        leg.get_frame().set_linewidth(0.9)
+
+        _draw_reference_panel(fig, meta_rows or [], ref_header or "", ref_rows or [])
+
+        fig.savefig(out_path, dpi=220, bbox_inches="tight", facecolor="white")
         pdf_path = os.path.splitext(out_path)[0] + ".pdf"
-        fig.savefig(pdf_path, bbox_inches="tight")
+        fig.savefig(pdf_path, bbox_inches="tight", facecolor="white")
         plt.close(fig)
         print(f"Saved corner plot: {out_path} (and {pdf_path})")
 
@@ -230,12 +435,11 @@ def main():
 
     def _find_label(model_name):
         candidates = []
-        if args.mode == "real" and args.event:
-            candidates.append(f"real_{args.event}_{model_name}")
-        if args.mode == "real":
-            base = os.path.basename(os.path.normpath(args.outdir))
-            if base.startswith("GW"):
-                candidates.append(f"real_{base}_{model_name}")
+        base = os.path.basename(os.path.normpath(args.outdir))
+        if args.event:
+            candidates.append(f"{args.mode}_{args.event}_{model_name}")
+        if base and base not in ("out", "."):
+            candidates.append(f"{args.mode}_{base}_{model_name}")
         candidates.append(f"{args.mode}_{model_name}")
         for cand in candidates:
             for suffix in ("_result.json", "_benchmark.json", "_microbenchmark.json"):
@@ -329,40 +533,82 @@ def main():
         ]
         truths = [inj_truths[p] for p in corner_params] if inj_truths else None
 
-        # Build concise waveform & injection metadata box for the corner plot
-        info_lines = []
+        # Build publication-style metadata & reference parameter card
+        meta_rows = []
+        ref_header = ""
+        ref_rows = []
         ref_bench = next((benchmarks[m] for m in MODELS if m in benchmarks), None)
+        event_name = args.event
+        sxs_name = None
+        inj_modes_str = None
         if ref_bench:
             dmeta = ref_bench.get("data_meta", {})
             if dmeta.get("sxs_name"):
-                info_lines.append(f"Waveform : {dmeta['sxs_name']} (2,2)-only")
+                sxs_name = dmeta["sxs_name"]
+                inj_modes_str = dmeta.get("injection_modes", "(2,2)-only")
+                meta_rows.append(("Signal", f"{sxs_name} ({inj_modes_str})"))
+                meta_rows.append(("Templates", r"$(2,2)$-only"))
             elif dmeta.get("event_name"):
-                info_lines.append(f"Event    : {dmeta['event_name']} (2,2)-only")
+                event_name = event_name or dmeta["event_name"]
+                meta_rows.append(("Event", f"{event_name} (real strain)"))
+                meta_rows.append(("Templates", r"$(2,2)$-only"))
             if "network_snr" in dmeta:
                 ifos_str = "+".join(dmeta.get("optimal_snrs", {}).keys())
-                info_lines.append(f"Net SNR  : {dmeta['network_snr']:.1f} ({ifos_str})")
+                meta_rows.append(("Network SNR", f"{dmeta['network_snr']:.1f} ({ifos_str})"))
             if ref_bench.get("sampler"):
-                info_lines.append(f"Sampler  : {ref_bench['sampler']}")
-        if inj_truths:
-            info_lines.append("─" * 28)
-            if "total_mass" in inj_truths:
-                info_lines.append(f"M_tot    = {inj_truths['total_mass']:.1f} Msun")
-            info_lines.append(f"M_c      = {inj_truths['chirp_mass']:.2f} Msun")
-            info_lines.append(f"q (m2/1) = {inj_truths['mass_ratio']:.3f} (1/q={inj_truths['q_sur']:.2f})")
-            info_lines.append(f"d_L      = {inj_truths['luminosity_distance']:.0f} Mpc")
-            if "theta_jn" in inj_truths:
-                info_lines.append(f"theta_JN = {np.degrees(inj_truths['theta_jn']):.1f} deg")
-            info_lines.append(f"chi_eff  = {inj_truths['chi_eff']:+.3f}")
-            info_lines.append(f"chi_p    = {inj_truths['chi_p']:.3f}")
+                meta_rows.append(("Sampler", str(ref_bench["sampler"])))
 
+        if event_name is None and args.mode == "real":
+            base = os.path.basename(os.path.normpath(args.outdir))
+            if base in GWOSC_REFERENCE:
+                event_name = base
+        gwosc_ref = GWOSC_REFERENCE.get(event_name) if args.mode == "real" else None
+
+        if gwosc_ref is not None:
+            ref_header = "GWOSC Catalog Reference (median, 90% CI)"
+            mc_m, mc_l, mc_h = gwosc_ref["chirp_mass"]
+            q_m, q_l, q_h = gwosc_ref[q_col]
+            dl_m, dl_l, dl_h = gwosc_ref["luminosity_distance"]
+            xe_m, xe_l, xe_h = gwosc_ref["chi_eff"]
+            xp_m, xp_l, xp_h = gwosc_ref["chi_p"]
+            ref_rows = [
+                (r"$\mathcal{M}_c$",       rf"${mc_m:.1f}^{{+{mc_h:.1f}}}_{{-{mc_l:.1f}}}\,M_\odot$"),
+                (q_lbl,                    rf"${q_m:.2f}^{{+{q_h:.2f}}}_{{-{q_l:.2f}}}$"),
+                (r"$d_L$",                 rf"${dl_m:.0f}^{{+{dl_h:.0f}}}_{{-{dl_l:.0f}}}\,\mathrm{{Mpc}}$"),
+                (r"$\chi_{\mathrm{eff}}$", rf"${xe_m:+.2f}^{{+{xe_h:.2f}}}_{{-{xe_l:.2f}}}$"),
+                (r"$\chi_p$",              rf"${xp_m:.2f}^{{+{xp_h:.2f}}}_{{-{xp_l:.2f}}}$"),
+            ]
+        elif inj_truths:
+            ref_header = "Injected SXS NR Ground Truth"
+            if "total_mass" in inj_truths:
+                ref_rows.append((r"$M_{\mathrm{det}}$", rf"${inj_truths['total_mass']:.1f}\,M_\odot$"))
+            ref_rows.append((r"$\mathcal{M}_c$", rf"${inj_truths['chirp_mass']:.2f}\,M_\odot$"))
+            ref_rows.append((q_lbl, rf"${inj_truths[q_col]:.3f}$"))
+            ref_rows.append((r"$d_L$", rf"${inj_truths['luminosity_distance']:.0f}\,\mathrm{{Mpc}}$"))
+            if "theta_jn" in inj_truths:
+                ref_rows.append((r"$\theta_{JN}$", rf"${np.degrees(inj_truths['theta_jn']):.1f}^\circ$"))
+            ref_rows.append((r"$\chi_{\mathrm{eff}}$", rf"${inj_truths['chi_eff']:+.3f}$"))
+            ref_rows.append((r"$\chi_p$", rf"${inj_truths['chi_p']:.3f}$"))
+
+        truth_lbl = f"Injected NR truth ({inj_modes_str})" if inj_modes_str else "Injected NR truth"
+        if args.mode == "real" and event_name:
+            plot_title = f"{event_name}: Posterior Comparison"
+        elif sxs_name:
+            plot_title = f"{sxs_name}: Posterior Comparison"
+        else:
+            plot_title = f"Posterior Comparison ({args.mode})"
         plot_overlaid_corner(
             posteriors,
             corner_params,
             corner_labels,
             truths,
             os.path.join(args.outdir, f"{args.mode}_corner_summary.png"),
-            f"Posterior Comparison: NRSur7dq4 vs NRSur7dq4v2 vs Finetuned SXS ({args.mode})",
-            info_lines=info_lines,
+            plot_title,
+            meta_rows=meta_rows,
+            ref_header=ref_header,
+            ref_rows=ref_rows,
+            gwosc_ref=gwosc_ref,
+            truth_label=truth_lbl,
         )
 
     plot_timing_bar(benchmarks, os.path.join(args.outdir, f"{args.mode}_timing_benchmark.png"))

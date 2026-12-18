@@ -514,6 +514,51 @@ def load_sxs_test_waveform(sxs_test_idx):
     return name, times, p, h22
 
 
+SXS_5MODES_H5_PATH = os.path.join(REPO_ROOT, "PE", "data", "sxs_5modes.h5")
+
+
+def _ylm_l2_at_pi_over_2(theta_jn):
+    """Exact _{-2}Y_{2,m}(theta_jn, pi/2) for m in (-2, -1, 0, +1, +2), verified against LAL."""
+    c = float(np.cos(theta_jn))
+    s = float(np.sin(theta_jn))
+    return {
+        2:  -np.sqrt(5.0 / (64.0 * np.pi)) * (1.0 + c) ** 2,
+        1:   1j * np.sqrt(5.0 / (16.0 * np.pi)) * s * (1.0 + c),
+        0:   np.sqrt(15.0 / (32.0 * np.pi)) * s ** 2,
+        -1: -1j * np.sqrt(5.0 / (16.0 * np.pi)) * s * (1.0 - c),
+        -2: -np.sqrt(5.0 / (64.0 * np.pi)) * (1.0 - c) ** 2,
+    }
+
+
+def load_sxs_test_l2_modes(sxs_test_idx, h5_path=SXS_5MODES_H5_PATH):
+    """Load all 5 frame-aligned l=2 modes (m=-2..+2) for an untouched SXS test waveform."""
+    sxs_name, times_M, ref_params, _ = load_sxs_test_waveform(sxs_test_idx)
+    if not os.path.exists(h5_path):
+        raise FileNotFoundError(
+            f"Missing 5-mode SXS file '{h5_path}'.\n"
+            f"Run 'uv run python PE/prepare_sxs_5modes.py' on the target machine first."
+        )
+    with h5py.File(h5_path, "r") as f:
+        if sxs_name not in f:
+            raise KeyError(
+                f"{sxs_name} (sxs_test_idx={sxs_test_idx}) not found in {h5_path}. "
+                f"Available: {[k for k in f.keys() if k.startswith('SXS:')]}."
+            )
+        modes_m = [int(m) for m in f["ModesM"][:]]
+        modes_arr = np.asarray(f[sxs_name]["Modes"][:], dtype=np.complex128)
+        file_times = np.asarray(f["Times"][:], dtype=np.float64)
+
+    assert len(file_times) == len(times_M) and np.allclose(file_times, times_M), (
+        "Time grid mismatch between sxs_5modes.h5 and sxs_dataset_prec.h5"
+    )
+    h2m = {m: modes_arr[i].copy() for i, m in enumerate(modes_m)}
+    # Apply a physical orbital-phase rotation delta_phi0 = 0.5 * arg(h_{2,2}[0]) consistently across m
+    delta_phi0 = 0.5 * float(np.angle(h2m[2][0]))
+    for m in list(h2m.keys()):
+        h2m[m] = h2m[m] * np.exp(-1j * m * delta_phi0)
+    return sxs_name, times_M, ref_params, h2m
+
+
 def make_fixed_h22_bilby_source(h22_nr, times_M, taper_fraction=0.05):
     """Create a Bilby time_domain_source_model that injects an exact fixed SXS NR h_{22} waveform."""
     h22_t = torch.as_tensor(h22_nr, dtype=torch.complex128).unsqueeze(0)
@@ -533,3 +578,44 @@ def make_fixed_h22_bilby_source(h22_nr, times_M, taper_fraction=0.05):
         return modes_to_bilby_polarisations(modes, phase)
 
     return sxs_nr_source
+
+
+def make_fixed_l2_bilby_source(h2m_dict, times_M, taper_fraction=0.05):
+    """Create a Bilby time_domain_source_model injecting all 5 l=2 modes (m=-2..+2)."""
+    times_M_t = torch.as_tensor(times_M, dtype=torch.float64)
+    taper_t = torch.as_tensor(_start_taper_window(len(times_M), taper_fraction), dtype=torch.float64)
+    modes_t = {
+        int(m): torch.as_tensor(arr, dtype=torch.complex128) * taper_t
+        for m, arr in h2m_dict.items()
+    }
+    n_m = times_M_t.shape[0]
+    t0 = times_M_t[0]
+    dt_m = times_M_t[1] - times_M_t[0]
+
+    def sxs_nr_l2_source(time_array, mass_1, mass_2, luminosity_distance, theta_jn, phase, **kwargs):
+        n_time = len(time_array)
+        dt = float(time_array[1] - time_array[0])
+        tau = (torch.arange(n_time, dtype=torch.float64) - (n_time // 2)) * dt
+        m_tot = float(mass_1 + mass_2)
+        d_l = float(luminosity_distance)
+
+        u_m = tau / (m_tot * MTSUN_SI)
+        idx_f = (u_m - t0) / dt_m
+        valid = (idx_f >= 0.0) & (idx_f <= float(n_m - 1))
+        i0 = idx_f.floor().long().clamp(0, n_m - 2)
+        w = (idx_f - i0.to(torch.float64)).clamp(0.0, 1.0)
+        i1 = i0 + 1
+
+        h0 = STRAIN_PREFACTOR * m_tot / d_l
+        ylm = _ylm_l2_at_pi_over_2(float(theta_jn))
+        zero = torch.zeros(n_time, dtype=torch.float64)
+
+        out_modes = {}
+        for m, hm_tap in modes_t.items():
+            re = torch.where(valid, hm_tap.real[i0] + w * (hm_tap.real[i1] - hm_tap.real[i0]), zero)
+            im = torch.where(valid, hm_tap.imag[i0] + w * (hm_tap.imag[i1] - hm_tap.imag[i0]), zero)
+            hm_td = torch.fft.ifftshift(torch.complex(re, im), dim=-1)
+            out_modes[m] = (h0 * ylm[m]) * hm_td.unsqueeze(0)
+        return modes_to_bilby_polarisations(out_modes, phase)
+
+    return sxs_nr_l2_source

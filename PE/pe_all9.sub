@@ -1,0 +1,63 @@
+universe        = vanilla
+executable      = PE/pe.sh
+
+# Submits all 27 PE jobs (9 signals x 3 models) with nessai in one command:
+#   condor_submit PE/pe_all9.sub
+#
+# Prerequisites (run once on login node):
+#   uv run python PE/prepare_real_events.py --all
+#   uv run python PE/prepare_sxs_5modes.py
+#
+# Signal mode setup:
+#   - 6 real LVK events: real detector strain (contains all physical modes natively)
+#   - 3 SXS holdout injections: injected with all 5 l=2 modes (m=-2..+2)
+#   - All 3 PE models (finetuned_sxs, nrsur7dq4v2, nrsur7dq4): strictly (2,2)-only
+
+sampler         = $(sampler:nessai)
+workers         = $(workers:8)
+threads         = $(threads:4)
+
+arguments       = --model $(model) --mode $(mode) --event $(event) --sxs-test-idx $(sxs_idx) --inject-l2-all --sampler $(sampler) --device cuda --workers $(workers) --threads $(threads) --marginalize time distance phase --outdir PE/out/$(signal) --label $(mode)_$(signal)_$(model)
+
+log             = PE/condor_logs/$(mode)_$(signal)_$(model)_$(sampler)_$(Cluster).log
+output          = PE/condor_logs/$(mode)_$(signal)_$(model)_$(sampler)_$(Cluster).$(Process).out
+error           = PE/condor_logs/$(mode)_$(signal)_$(model)_$(sampler)_$(Cluster).$(Process).err
+
+getenv          = True
+request_cpus    = 8
+request_memory  = 16384
+request_gpus    = 1
+requirements    = (Target.CUDACapability >= 7.0) || (Target.GPUs_Capability >= 7.0) || regexp("V100|A100|H100", Target.CUDADeviceName)
+rank            = Target.CUDACapability
+
+queue mode, signal, event, sxs_idx, model from (
+    # --- 6 Real LVK Events (18 jobs) ---
+    real,      GW150914,        GW150914,        0,  finetuned_sxs
+    real,      GW150914,        GW150914,        0,  nrsur7dq4v2
+    real,      GW150914,        GW150914,        0,  nrsur7dq4
+    real,      GW190517_055101, GW190517_055101, 0,  finetuned_sxs
+    real,      GW190517_055101, GW190517_055101, 0,  nrsur7dq4v2
+    real,      GW190517_055101, GW190517_055101, 0,  nrsur7dq4
+    real,      GW190519_153544, GW190519_153544, 0,  finetuned_sxs
+    real,      GW190519_153544, GW190519_153544, 0,  nrsur7dq4v2
+    real,      GW190519_153544, GW190519_153544, 0,  nrsur7dq4
+    real,      GW190929_012149, GW190929_012149, 0,  finetuned_sxs
+    real,      GW190929_012149, GW190929_012149, 0,  nrsur7dq4v2
+    real,      GW190929_012149, GW190929_012149, 0,  nrsur7dq4
+    real,      GW191109_010717, GW191109_010717, 0,  finetuned_sxs
+    real,      GW191109_010717, GW191109_010717, 0,  nrsur7dq4v2
+    real,      GW191109_010717, GW191109_010717, 0,  nrsur7dq4
+    real,      GW200129_065458, GW200129_065458, 0,  finetuned_sxs
+    real,      GW200129_065458, GW200129_065458, 0,  nrsur7dq4v2
+    real,      GW200129_065458, GW200129_065458, 0,  nrsur7dq4
+    # --- 3 Untouched SXS Holdout Injections, 5 l=2 modes (9 jobs) ---
+    injection, sxs_3328,        GW191109_010717, 39, finetuned_sxs
+    injection, sxs_3328,        GW191109_010717, 39, nrsur7dq4v2
+    injection, sxs_3328,        GW191109_010717, 39, nrsur7dq4
+    injection, sxs_3292,        GW191109_010717, 31, finetuned_sxs
+    injection, sxs_3292,        GW191109_010717, 31, nrsur7dq4v2
+    injection, sxs_3292,        GW191109_010717, 31, nrsur7dq4
+    injection, sxs_2153,        GW191109_010717, 10, finetuned_sxs
+    injection, sxs_2153,        GW191109_010717, 10, nrsur7dq4v2
+    injection, sxs_2153,        GW191109_010717, 10, nrsur7dq4
+)
