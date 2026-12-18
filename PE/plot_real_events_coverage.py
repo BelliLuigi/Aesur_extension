@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
-Plot the (q, chi_eff, chi_p) parameter-space coverage of the 6 selected real LVK events
-overlaid on the SXS NR dataset and the finetuned_sxs PE prior domain.
+Publication-style (q, chi_eff, chi_p) parameter-space coverage plot of the 6 real LVK events
+and 3 untouched SXS holdout injections overlaid on the SXS NR dataset and PE prior domain.
+
+Matches the STIX serif / Okabe-Ito scientific style of PE/compare_pe.py.
 
 Usage:
     .venv/bin/python PE/plot_real_events_coverage.py
@@ -13,15 +15,16 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 import h5py
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import matplotlib.patches as patches
+import matplotlib.pyplot as plt
 import numpy as np
 
 SXS_H5 = "datasets/sxs_dataset_prec.h5"
-OUT_PATH = "PE/out/real_events_param_space.png"
+OUT_PNG = "PE/out/real_events_param_space.png"
+OUT_PDF = "PE/out/real_events_param_space.pdf"
 
 # Published GWTC-1 / GWTC-2.1 / GWTC-3 catalog medians and 90% symmetric credible intervals
-# Format: (median, err_minus, err_plus)
+# Colorblind-safe Okabe-Ito / Tol scientific palette
 REAL_EVENTS_SUMMARY = [
     {
         "name": "GW150914",
@@ -31,9 +34,9 @@ REAL_EVENTS_SUMMARY = [
         "chi_p": (0.31, 0.24, 0.44),
         "m_det": 72,
         "snr": 25.0,
-        "color": "#1f77b4",
+        "color": "#0072B2",
         "marker": "o",
-        "offsets": {"qe": (6, -15), "qp": (8, -15), "ep": (-28, -20)},
+        "offsets": {"qe": (7, -14), "qp": (8, -14), "ep": (-28, -18)},
     },
     {
         "name": "GW200129_065458",
@@ -43,9 +46,9 @@ REAL_EVENTS_SUMMARY = [
         "chi_p": (0.65, 0.35, 0.28),
         "m_det": 75,
         "snr": 26.8,
-        "color": "#d62728",
+        "color": "#D55E00",
         "marker": "D",
-        "offsets": {"qe": (-6, 11), "qp": (10, 10), "ep": (-18, 14)},
+        "offsets": {"qe": (-8, 10), "qp": (9, 9), "ep": (-20, 12)},
     },
     {
         "name": "GW191109_010717",
@@ -55,9 +58,9 @@ REAL_EVENTS_SUMMARY = [
         "chi_p": (0.63, 0.37, 0.30),
         "m_det": 140,
         "snr": 17.3,
-        "color": "#9467bd",
+        "color": "#7A5195",
         "marker": "s",
-        "offsets": {"qe": (10, -14), "qp": (18, -4), "ep": (-64, 8)},
+        "offsets": {"qe": (9, -13), "qp": (16, -3), "ep": (-64, 9)},
     },
     {
         "name": "GW190519_153544",
@@ -67,9 +70,9 @@ REAL_EVENTS_SUMMARY = [
         "chi_p": (0.45, 0.31, 0.38),
         "m_det": 153,
         "snr": 15.9,
-        "color": "#2ca02c",
+        "color": "#009E73",
         "marker": "^",
-        "offsets": {"qe": (10, 6), "qp": (10, -14), "ep": (8, -15)},
+        "offsets": {"qe": (9, 6), "qp": (9, -13), "ep": (8, -14)},
     },
     {
         "name": "GW190517_055101",
@@ -79,9 +82,9 @@ REAL_EVENTS_SUMMARY = [
         "chi_p": (0.49, 0.29, 0.32),
         "m_det": 84,
         "snr": 10.8,
-        "color": "#ff7f0e",
+        "color": "#CC79A7",
         "marker": "v",
-        "offsets": {"qe": (8, 9), "qp": (10, 6), "ep": (-54, 10)},
+        "offsets": {"qe": (8, 8), "qp": (9, 6), "ep": (-56, 10)},
     },
     {
         "name": "GW190929_012149",
@@ -91,46 +94,46 @@ REAL_EVENTS_SUMMARY = [
         "chi_p": (0.41, 0.31, 0.42),
         "m_det": 142,
         "snr": 9.7,
-        "color": "#17becf",
+        "color": "#33A0B8",
         "marker": "P",
-        "offsets": {"qe": (8, 8), "qp": (8, -15), "ep": (-62, 6)},
+        "offsets": {"qe": (8, 8), "qp": (8, -14), "ep": (-62, 6)},
     },
 ]
 
-# Untouched SXS holdout test-set injections (exact ground-truth coordinates, no error bars)
+# Untouched SXS holdout test-set injections (exact ground-truth coordinates, 5 l=2 modes)
 SXS_INJECTIONS = [
     {
         "name": "SXS:BBH:3328",
         "short": "SXS:3328",
-        "tag": "idx 39, current",
+        "tag": "idx 39",
         "q": 2.756,
         "chi_eff": 0.239,
         "chi_p": 0.616,
-        "color": "#111111",
-        "facecolor": "#ffd700",
-        "offsets": {"qe": (-18, 12), "qp": (-24, -18), "ep": (12, -3)},
+        "color": "#1A1D21",
+        "facecolor": "#E6AB02",
+        "offsets": {"qe": (-18, 12), "qp": (-22, -16), "ep": (10, -4)},
     },
     {
         "name": "SXS:BBH:3292",
         "short": "SXS:3292",
-        "tag": "idx 31, high-q high-spin",
+        "tag": "idx 31",
         "q": 3.140,
         "chi_eff": -0.246,
         "chi_p": 0.646,
-        "color": "#8b004b",
-        "facecolor": "#ff2a85",
-        "offsets": {"qe": (-20, -18), "qp": (-14, 12), "ep": (-62, -16)},
+        "color": "#6E0D25",
+        "facecolor": "#C81D4E",
+        "offsets": {"qe": (-20, -17), "qp": (-14, 11), "ep": (-62, -16)},
     },
     {
         "name": "SXS:BBH:2153",
         "short": "SXS:2153",
-        "tag": "idx 10, high-q low-spin",
+        "tag": "idx 10",
         "q": 3.000,
         "chi_eff": 0.150,
         "chi_p": 0.000,
-        "color": "#004c4c",
-        "facecolor": "#00c2a8",
-        "offsets": {"qe": (10, -14), "qp": (-18, 12), "ep": (10, 8)},
+        "color": "#0B3D3B",
+        "facecolor": "#1B9E77",
+        "offsets": {"qe": (10, -14), "qp": (-18, 11), "ep": (10, 7)},
     },
 ]
 
@@ -156,149 +159,169 @@ def load_sxs_params(path: str):
 
 
 def main():
-    os.makedirs(os.path.dirname(OUT_PATH), exist_ok=True)
+    os.makedirs(os.path.dirname(OUT_PNG), exist_ok=True)
     q_sxs, xe_sxs, xp_sxs, in_dom = load_sxs_params(SXS_H5)
 
-    plt.rcParams.update({
-        "font.size": 10.5,
-        "axes.titlesize": 11.5,
-        "axes.labelsize": 11,
-        "legend.fontsize": 9.2,
-    })
+    rc_style = {
+        "font.family": "serif",
+        "mathtext.fontset": "stix",
+        "axes.linewidth": 0.85,
+        "xtick.direction": "in",
+        "ytick.direction": "in",
+        "xtick.labelsize": 9.8,
+        "ytick.labelsize": 9.8,
+        "axes.labelsize": 11.5,
+        "axes.titlesize": 11.8,
+    }
 
-    fig, axes = plt.subplots(1, 3, figsize=(15.8, 5.2), dpi=200)
-    fig.patch.set_facecolor("white")
+    with plt.rc_context(rc_style):
+        fig, axes = plt.subplots(1, 3, figsize=(15.6, 5.1), dpi=250)
+        fig.patch.set_facecolor("white")
 
-    # Helper to draw domain box & SXS scatter
-    def draw_sxs(ax, x_arr, y_arr):
-        ax.scatter(
-            x_arr[in_dom], y_arr[in_dom],
-            s=14, c="#8fa3b8", alpha=0.38, edgecolors="none", zorder=1,
-            label="SXS NR dataset (in PE domain)",
-        )
-        if np.any(~in_dom):
+        def style_ax(ax):
+            ax.tick_params(which="both", top=True, right=True, length=3.8, width=0.75)
+            ax.grid(color="#D5DBE3", linestyle="-", linewidth=0.55, alpha=0.65, zorder=0)
+
+        def draw_sxs(ax, x_arr, y_arr):
             ax.scatter(
-                x_arr[~in_dom], y_arr[~in_dom],
-                s=10, c="#cccccc", alpha=0.25, edgecolors="none", zorder=0,
+                x_arr[in_dom], y_arr[in_dom],
+                s=13, c="#7F95AC", alpha=0.35, edgecolors="none", zorder=1,
             )
-
-    # Panel 1: (q, chi_eff)
-    ax = axes[0]
-    ax.add_patch(patches.Rectangle((1.0, -0.8), 2.5, 1.6, facecolor="#eef4fa", edgecolor="#4a6fa5",
-                                   linestyle="--", linewidth=1.3, zorder=0))
-    draw_sxs(ax, q_sxs, xe_sxs)
-    ax.axhline(0.0, color="#999999", lw=0.8, ls=":", zorder=1)
-    ax.set_xlim(0.85, 4.15)
-    ax.set_ylim(-0.92, 0.92)
-    ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$")
-    ax.set_ylabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$")
-    ax.set_title(r"$q$ vs $\chi_{\mathrm{eff}}$")
-    ax.grid(alpha=0.25)
-
-    # Panel 2: (q, chi_p)
-    ax = axes[1]
-    ax.add_patch(patches.Rectangle((1.0, 0.0), 2.5, 0.8, facecolor="#eef4fa", edgecolor="#4a6fa5",
-                                   linestyle="--", linewidth=1.3, zorder=0))
-    draw_sxs(ax, q_sxs, xp_sxs)
-    ax.set_xlim(0.85, 4.15)
-    ax.set_ylim(-0.04, 1.02)
-    ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$")
-    ax.set_ylabel(r"Effective precessing spin $\chi_p$")
-    ax.set_title(r"$q$ vs $\chi_p$")
-    ax.grid(alpha=0.25)
-
-    # Panel 3: (chi_eff, chi_p)
-    ax = axes[2]
-    # Exact spin-ball envelope for |chi_1| <= 0.8 (upper semicircle of radius 0.8)
-    theta = np.linspace(0, np.pi, 300)
-    ax.fill(0.8 * np.cos(theta), 0.8 * np.sin(theta), facecolor="#eef4fa", edgecolor="#4a6fa5",
-            linestyle="--", linewidth=1.3, zorder=0)
-    # Reference circle for |chi| <= 1.0 (physical Kerr limit)
-    ax.plot(np.cos(theta), np.sin(theta), color="#bbbbbb", lw=1.0, ls=":", zorder=1, label=r"Kerr limit ($|\chi|=1$)")
-    draw_sxs(ax, xe_sxs, xp_sxs)
-    ax.axvline(0.0, color="#999999", lw=0.8, ls=":", zorder=1)
-    ax.set_xlim(-0.92, 0.92)
-    ax.set_ylim(-0.04, 1.02)
-    ax.set_xlabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$")
-    ax.set_ylabel(r"Effective precessing spin $\chi_p$")
-    ax.set_title(r"$\chi_{\mathrm{eff}}$ vs $\chi_p$  ($|\chi_i| \leq 0.8$ domain)")
-    ax.grid(alpha=0.25)
-
-    # Plot the 6 real events with 90% CI error bars
-    legend_handles = []
-    for ev in REAL_EVENTS_SUMMARY:
-        q0, q_lo, q_hi = ev["q"]
-        xe0, xe_lo, xe_hi = ev["chi_eff"]
-        xp0, xp_lo, xp_hi = ev["chi_p"]
-        ms = 6.5 + 0.18 * ev["snr"]
-
-        panels = [
-            (axes[0], q0, xe0, [[q_lo], [q_hi]], [[xe_lo], [xe_hi]], ev["offsets"]["qe"]),
-            (axes[1], q0, xp0, [[q_lo], [q_hi]], [[xp_lo], [xp_hi]], ev["offsets"]["qp"]),
-            (axes[2], xe0, xp0, [[xe_lo], [xe_hi]], [[xp_lo], [xp_hi]], ev["offsets"]["ep"]),
-        ]
-        for idx, (pax, x, y, xerr, yerr, (dx, dy)) in enumerate(panels):
-            pax.errorbar(
-                x, y, xerr=xerr, yerr=yerr,
-                fmt="none", ecolor=ev["color"], elinewidth=1.4, capsize=2.8, alpha=0.62, zorder=3,
-            )
-            h = pax.plot(
-                x, y, marker=ev["marker"], markersize=ms, color=ev["color"],
-                markeredgecolor="white", markeredgewidth=0.9, linestyle="none", zorder=4,
-            )[0]
-            if idx == 0:
-                h.set_label(f"{ev['short']}  (SNR {ev['snr']:.1f}, $M_{{\\mathrm{{det}}}}\\approx{ev['m_det']}\\,M_\\odot$)")
-                legend_handles.append(h)
-            pax.annotate(
-                ev["short"], (x, y), xytext=(dx, dy), textcoords="offset points",
-                fontsize=8.3, fontweight="bold", color=ev["color"], zorder=5,
-                bbox=dict(boxstyle="round,pad=0.16", fc="white", ec="none", alpha=0.75),
-            )
-
-    # Plot SXS holdout test-set injections as prominent stars
-    sxs_inj_handles = []
-    for inj in SXS_INJECTIONS:
-        panels = [
-            (axes[0], inj["q"], inj["chi_eff"], inj["offsets"]["qe"]),
-            (axes[1], inj["q"], inj["chi_p"], inj["offsets"]["qp"]),
-            (axes[2], inj["chi_eff"], inj["chi_p"], inj["offsets"]["ep"]),
-        ]
-        for idx, (pax, x, y, (dx, dy)) in enumerate(panels):
-            h = pax.plot(
-                x, y, marker="*", markersize=14.5,
-                markerfacecolor=inj["facecolor"], markeredgecolor=inj["color"],
-                markeredgewidth=1.2, linestyle="none", zorder=6,
-            )[0]
-            if idx == 0:
-                h.set_label(
-                    f"{inj['name']} [{inj['tag']}] ($q={inj['q']:.2f},\\,\\chi_{{\\mathrm{{eff}}}}={inj['chi_eff']:+.2f},\\,\\chi_p={inj['chi_p']:.2f}$)"
+            if np.any(~in_dom):
+                ax.scatter(
+                    x_arr[~in_dom], y_arr[~in_dom],
+                    s=9, c="#C4CBD3", alpha=0.24, edgecolors="none", zorder=0,
                 )
-                sxs_inj_handles.append(h)
-            pax.annotate(
-                inj["short"], (x, y), xytext=(dx, dy), textcoords="offset points",
-                fontsize=8.0, fontweight="bold", color=inj["color"], zorder=7,
-                bbox=dict(boxstyle="round,pad=0.18", fc="#fffdf0", ec=inj["color"], lw=0.7, alpha=0.9),
+
+        # Panel 1: (q, chi_eff)
+        ax = axes[0]
+        style_ax(ax)
+        ax.add_patch(
+            patches.Rectangle(
+                (1.0, -0.8), 2.5, 1.6,
+                facecolor="#EEF3F8", edgecolor="#3B5B8C", linestyle="--", linewidth=1.2, zorder=0,
             )
+        )
+        draw_sxs(ax, q_sxs, xe_sxs)
+        ax.axhline(0.0, color="#8C939D", lw=0.75, ls=":", zorder=1)
+        ax.set_xlim(0.85, 4.15)
+        ax.set_ylim(-0.92, 0.92)
+        ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$")
+        ax.set_ylabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$")
+        ax.set_title(r"$q$ vs $\chi_{\mathrm{eff}}$")
 
-    # Add domain & SXS entries to bottom legend
-    domain_patch = patches.Patch(facecolor="#eef4fa", edgecolor="#4a6fa5", linestyle="--",
-                                 label=r"finetuned_sxs PE domain ($q\in[1,3.5],\,|\chi_i|\leq 0.8$)")
-    sxs_handle = plt.Line2D([0], [0], marker="o", color="w", markerfacecolor="#8fa3b8",
-                            markersize=6, alpha=0.7, label=f"SXS NR waveforms (N={int(in_dom.sum())} in domain)")
-    all_handles = legend_handles + sxs_inj_handles + [domain_patch, sxs_handle]
+        # Panel 2: (q, chi_p)
+        ax = axes[1]
+        style_ax(ax)
+        ax.add_patch(
+            patches.Rectangle(
+                (1.0, 0.0), 2.5, 0.8,
+                facecolor="#EEF3F8", edgecolor="#3B5B8C", linestyle="--", linewidth=1.2, zorder=0,
+            )
+        )
+        draw_sxs(ax, q_sxs, xp_sxs)
+        ax.set_xlim(0.85, 4.15)
+        ax.set_ylim(-0.04, 1.02)
+        ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$")
+        ax.set_ylabel(r"Effective precessing spin $\chi_p$")
+        ax.set_title(r"$q$ vs $\chi_p$")
 
-    fig.suptitle(
-        "Parameter-Space Coverage: 6 Real LVK Events + 3 SXS Holdout Injections",
-        fontsize=13, fontweight="bold", y=0.99,
-    )
-    fig.legend(
-        handles=all_handles, loc="lower center", ncol=3, frameon=True,
-        framealpha=0.95, bbox_to_anchor=(0.5, -0.05),
-    )
-    fig.tight_layout(rect=[0.0, 0.14, 1.0, 0.94])
-    fig.savefig(OUT_PATH, dpi=200, bbox_inches="tight")
-    plt.close(fig)
-    print(f"Saved: {OUT_PATH}")
+        # Panel 3: (chi_eff, chi_p)
+        ax = axes[2]
+        style_ax(ax)
+        theta = np.linspace(0.0, np.pi, 320)
+        ax.fill(
+            0.8 * np.cos(theta), 0.8 * np.sin(theta),
+            facecolor="#EEF3F8", edgecolor="#3B5B8C", linestyle="--", linewidth=1.2, zorder=0,
+        )
+        draw_sxs(ax, xe_sxs, xp_sxs)
+        ax.axvline(0.0, color="#8C939D", lw=0.75, ls=":", zorder=1)
+        ax.set_xlim(-0.92, 0.92)
+        ax.set_ylim(-0.04, 1.02)
+        ax.set_xlabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$")
+        ax.set_ylabel(r"Effective precessing spin $\chi_p$")
+        ax.set_title(r"$\chi_{\mathrm{eff}}$ vs $\chi_p$  ($|\vec{\chi}_i| \leq 0.8$ domain)")
+
+        # Plot 6 real LVK events with GWTC 90% CI error bars
+        legend_handles = []
+        for ev in REAL_EVENTS_SUMMARY:
+            q0, q_lo, q_hi = ev["q"]
+            xe0, xe_lo, xe_hi = ev["chi_eff"]
+            xp0, xp_lo, xp_hi = ev["chi_p"]
+            ms = 6.2 + 0.16 * ev["snr"]
+
+            panels = [
+                (axes[0], q0, xe0, [[q_lo], [q_hi]], [[xe_lo], [xe_hi]]),
+                (axes[1], q0, xp0, [[q_lo], [q_hi]], [[xp_lo], [xp_hi]]),
+                (axes[2], xe0, xp0, [[xe_lo], [xe_hi]], [[xp_lo], [xp_hi]]),
+            ]
+            for idx, (pax, x, y, xerr, yerr) in enumerate(panels):
+                pax.errorbar(
+                    x, y, xerr=xerr, yerr=yerr,
+                    fmt="none", ecolor=ev["color"], elinewidth=1.25, capsize=2.5, alpha=0.65, zorder=3,
+                )
+                h = pax.plot(
+                    x, y, marker=ev["marker"], markersize=ms, color=ev["color"],
+                    markeredgecolor="white", markeredgewidth=0.85, linestyle="none", zorder=4,
+                )[0]
+                if idx == 0:
+                    h.set_label(ev["name"])
+                    legend_handles.append(h)
+
+        # Plot 3 untouched SXS holdout injections as prominent stars
+        sxs_inj_handles = []
+        for inj in SXS_INJECTIONS:
+            panels = [
+                (axes[0], inj["q"], inj["chi_eff"]),
+                (axes[1], inj["q"], inj["chi_p"]),
+                (axes[2], inj["chi_eff"], inj["chi_p"]),
+            ]
+            for idx, (pax, x, y) in enumerate(panels):
+                h = pax.plot(
+                    x, y, marker="*", markersize=13.5,
+                    markerfacecolor=inj["facecolor"], markeredgecolor=inj["color"],
+                    markeredgewidth=1.05, linestyle="none", zorder=6,
+                )[0]
+                if idx == 0:
+                    h.set_label(inj["name"])
+                    sxs_inj_handles.append(h)
+
+        domain_patch = patches.Patch(
+            facecolor="#EEF3F8", edgecolor="#3B5B8C", linestyle="--", linewidth=1.1,
+            label="PE prior domain",
+        )
+        sxs_handle = plt.Line2D(
+            [0], [0], marker="o", color="w", markerfacecolor="#7F95AC",
+            markersize=5.8, alpha=0.75, label="SXS NR catalog",
+        )
+        all_handles = legend_handles + sxs_inj_handles + [domain_patch, sxs_handle]
+
+        fig.suptitle(
+            "Parameter-Space Coverage: Real LVK Events and Untouched SXS Holdout Injections",
+            fontsize=13.2, fontweight="bold", y=0.985,
+        )
+        leg = fig.legend(
+            handles=all_handles,
+            loc="lower center",
+            ncol=4,
+            frameon=True,
+            fancybox=True,
+            framealpha=0.98,
+            facecolor="#FAFAFB",
+            edgecolor="#C8CDD5",
+            fontsize=9.2,
+            bbox_to_anchor=(0.5, -0.045),
+            borderpad=0.65,
+            columnspacing=1.6,
+            labelspacing=0.45,
+        )
+        leg.get_frame().set_linewidth(0.9)
+
+        fig.tight_layout(rect=[0.0, 0.125, 1.0, 0.94])
+        fig.savefig(OUT_PNG, dpi=250, bbox_inches="tight", facecolor="white")
+        fig.savefig(OUT_PDF, bbox_inches="tight", facecolor="white")
+        plt.close(fig)
+        print(f"Saved: {OUT_PNG} (and {OUT_PDF})")
 
 
 if __name__ == "__main__":
