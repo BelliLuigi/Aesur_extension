@@ -21,6 +21,7 @@ Data sources:
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -292,14 +293,43 @@ def read_gwosc_hdf5(h5_path: Path):
 
 def _matches_event(name: str) -> bool:
     u = name.upper()
-    return EVENT_NAME.upper() in u or "191109" in u or "1257296" in u
+    if EVENT_NAME.upper() in u or "191109" in u or "1257296" in u:
+        return True
+    # Match standard LIGO frame naming: *-<gps_start>-<duration>.gwf covering TRIGGER_TIME
+    m = re.search(r"-(\d{9,10})-(\d+)\.(?:gwf|hdf5|h5)$", name, re.IGNORECASE)
+    if m:
+        t_start = float(m.group(1))
+        dur = float(m.group(2))
+        if t_start <= TRIGGER_TIME <= t_start + dur:
+            return True
+    return False
+
+
+def _prepare_single_ifo_gwosc(raw_dir: Path, out_dir: Path, ifo: str, strain_entries: list) -> dict:
+    cands = [
+        s for s in strain_entries
+        if s.get("detector") == ifo
+        and s.get("format") == "hdf5"
+        and s.get("sampling_rate") in (4096, 16384)
+    ]
+    cands.sort(key=lambda s: (s.get("sampling_rate", 99999), s.get("duration", 99999)))
+    if not cands:
+        raise RuntimeError(f"No HDF5 strain found on GWOSC for {ifo}")
+    chosen = cands[0]
+    url = chosen["url"]
+    fname = os.path.basename(url)
+    h5_path = download_file(url, raw_dir / fname)
+    t0, dt, h = read_gwosc_hdf5(h5_path)
+    info = resample_and_save_strain(t0, dt, h, out_dir / f"{ifo}_strain.txt")
+    info["source_file"] = str(h5_path)
+    info["glitch_subtracted"] = False
+    return info
 
 
 def prepare_strain_zenodo_glitch(raw_dir: Path, out_dir: Path) -> dict:
     rec_id, all_files = zenodo_get_files(ZENODO_GLITCH_RECORDS)
     matches = [f for f in all_files if _matches_event(f.get("key", ""))]
     if not matches:
-        # Some LVK releases bundle all events in a single .tar.gz / .zip archive
         matches = [
             f for f in all_files
             if f.get("key", "").endswith((".tar.gz", ".tgz", ".tar", ".zip"))
@@ -330,12 +360,18 @@ def prepare_strain_zenodo_glitch(raw_dir: Path, out_dir: Path) -> dict:
         else:
             local_files.append(p)
 
+    gwosc_entries = None
     strain_info = {}
     for ifo in IFOS:
         ifo_files = [p for p in local_files if ifo in p.name]
         if not ifo_files:
-            raise RuntimeError(f"No glitch-subtracted file found for {ifo} in {[str(p) for p in local_files[:20]]}")
-        # Prefer .gwf (BayesWave frames) or .hdf5/.h5
+            print(f"  No glitch-subtracted file for {ifo} in Zenodo {rec_id}; fetching {ifo} from GWOSC...")
+            if gwosc_entries is None:
+                meta = fetch_json(GWOSC_EVENT_JSON)
+                ev = next(iter(meta["events"].values()))
+                gwosc_entries = ev.get("strain", [])
+            strain_info[ifo] = _prepare_single_ifo_gwosc(raw_dir, out_dir, ifo, gwosc_entries)
+            continue
         ifo_files.sort(key=lambda p: (0 if p.suffix == ".gwf" else 1, p.name))
         src = ifo_files[0]
         if src.suffix == ".gwf":
@@ -362,25 +398,7 @@ def prepare_strain_gwosc(raw_dir: Path, out_dir: Path) -> dict:
 
     strain_info = {}
     for ifo in IFOS:
-        cands = [
-            s for s in strain_entries
-            if s.get("detector") == ifo
-            and s.get("format") == "hdf5"
-            and s.get("sampling_rate") in (4096, 16384)
-        ]
-        # Prefer 32 s, 4096 Hz HDF5 (smallest & cleanest)
-        cands.sort(key=lambda s: (s.get("sampling_rate", 99999), s.get("duration", 99999)))
-        if not cands:
-            raise RuntimeError(f"No HDF5 strain found on GWOSC for {ifo}")
-        chosen = cands[0]
-        url = chosen["url"]
-        fname = os.path.basename(url)
-        h5_path = download_file(url, raw_dir / fname)
-        t0, dt, h = read_gwosc_hdf5(h5_path)
-        info = resample_and_save_strain(t0, dt, h, out_dir / f"{ifo}_strain.txt")
-        info["source_file"] = str(h5_path)
-        info["glitch_subtracted"] = False
-        strain_info[ifo] = info
+        strain_info[ifo] = _prepare_single_ifo_gwosc(raw_dir, out_dir, ifo, strain_entries)
     return strain_info
 
 
