@@ -74,20 +74,37 @@ def download_file(url: str, dest: Path) -> Path:
     return dest
 
 
-def zenodo_find_files(record_ids, predicate):
+def zenodo_get_files(record_ids):
+    """Fetch file list from the first reachable Zenodo record (following concept -> latest)."""
     last_err = None
     for rec_id in record_ids:
         url = f"https://zenodo.org/api/records/{rec_id}"
         try:
             meta = fetch_json(url)
+            files = meta.get("files", [])
+            if not files:
+                latest_url = meta.get("links", {}).get("latest")
+                if latest_url and latest_url != url:
+                    meta = fetch_json(latest_url)
+                    files = meta.get("files", [])
+                    rec_id = meta.get("id", rec_id)
+            if files:
+                return rec_id, files
         except Exception as e:
             last_err = e
-            continue
-        files = meta.get("files", [])
-        matches = [f for f in files if predicate(f.get("key", ""))]
-        if matches:
-            return rec_id, matches
-    raise RuntimeError(f"Could not find matching file in Zenodo records {record_ids} (last error: {last_err})")
+    raise RuntimeError(f"Could not list files in Zenodo records {record_ids} (last error: {last_err})")
+
+
+def zenodo_find_files(record_ids, predicate):
+    rec_id, files = zenodo_get_files(record_ids)
+    matches = [f for f in files if predicate(f.get("key", ""))]
+    if not matches:
+        keys = [f.get("key", "") for f in files]
+        raise RuntimeError(
+            f"No matching file in Zenodo record {rec_id}.\n"
+            f"Available files ({len(keys)}): {keys[:25]}"
+        )
+    return rec_id, matches
 
 
 # ---------------------------------------------------------------------------
@@ -195,22 +212,52 @@ def resample_and_save_strain(
     }
 
 
-def read_gwf_glitch_subtracted(gwf_path: Path, ifo: str):
+def _list_gwf_channels(gwf_path: Path) -> list[str]:
+    # Try gwpy first, then lalframe (included in lalsuite on PyPI)
     try:
         from gwpy.io.gwf import iter_channel_names
-        from gwpy.timeseries import TimeSeries
-    except ImportError as exc:
-        raise RuntimeError(
-            "Reading GWTC-3 BayesWave .gwf frames requires gwpy + a GWF reader.\n"
-            "Install on the target machine with:\n"
-            "    uv pip install gwpy ldas-tools-framecpp\n"
-            "(or pass --strain-source gwosc to test with raw GWOSC HDF5 strain, NOT glitch-subtracted)."
-        ) from exc
+        return list(iter_channel_names(str(gwf_path)))
+    except Exception:
+        pass
+    try:
+        import lalframe
+        frfile = lalframe.FrFileOpen(str(gwf_path))
+        toc = lalframe.FrTOCReadFull(frfile)
+        names = []
+        for getter in ("proc", "adc", "sim"):
+            n = getattr(toc, f"n{getter}", 0)
+            arr = getattr(toc, f"{getter}_name", None)
+            if n and arr is not None:
+                names.extend(str(arr[i]) for i in range(n))
+        if names:
+            return names
+    except Exception:
+        pass
+    raise RuntimeError(
+        f"Cannot list channels in {gwf_path.name}. Install lalsuite + gwpy:\n"
+        "    uv pip install lalsuite gwpy"
+    )
 
-    channels = list(iter_channel_names(str(gwf_path)))
+
+def _read_gwf_channel(gwf_path: Path, channel: str):
+    from gwpy.timeseries import TimeSeries
+    for kwargs in ({}, {"format": "gwf.lalframe"}):
+        try:
+            ts = TimeSeries.read(str(gwf_path), channel, **kwargs)
+            return float(ts.t0.value), float(ts.dt.value), np.asarray(ts.value, dtype=np.float64)
+        except Exception as exc:
+            last_exc = exc
+    raise RuntimeError(
+        f"Failed to read channel '{channel}' from {gwf_path.name}: {last_exc}\n"
+        "Ensure lalsuite is installed: uv pip install lalsuite gwpy"
+    )
+
+
+def read_gwf_glitch_subtracted(gwf_path: Path, ifo: str):
+    channels = _list_gwf_channels(gwf_path)
     print(f"  Channels in {gwf_path.name}: {channels}")
 
-    # Prefer explicit glitch-subtracted channel (e.g. *_T1700406_v4 or *_glitch_subtracted / *_CLEAN_* without _glitch)
+    # Prefer explicit glitch-subtracted channel (e.g. *_T1700406_v4 or *_glitch_subtracted / *_DEGLITCH*)
     ifo_ch = [c for c in channels if c.startswith(f"{ifo}:")]
     sub_ch = [c for c in ifo_ch if any(tag in c.upper() for tag in ("T1700406", "SUBTRACT", "DEGLITCH"))]
     glitch_ch = [c for c in ifo_ch if "GLITCH" in c.upper() and c not in sub_ch]
@@ -219,19 +266,18 @@ def read_gwf_glitch_subtracted(gwf_path: Path, ifo: str):
     if sub_ch:
         ch = sub_ch[0]
         print(f"  Reading glitch-subtracted channel: {ch}")
-        ts = TimeSeries.read(str(gwf_path), ch)
-        return float(ts.t0.value), float(ts.dt.value), np.asarray(ts.value, dtype=np.float64), ch
+        t0, dt, h = _read_gwf_channel(gwf_path, ch)
+        return t0, dt, h, ch
     if raw_ch and glitch_ch:
         print(f"  Subtracting {glitch_ch[0]} from {raw_ch[0]}")
-        ts_raw = TimeSeries.read(str(gwf_path), raw_ch[0])
-        ts_gl = TimeSeries.read(str(gwf_path), glitch_ch[0])
-        diff = ts_raw - ts_gl
-        return (
-            float(diff.t0.value),
-            float(diff.dt.value),
-            np.asarray(diff.value, dtype=np.float64),
-            f"{raw_ch[0]} - {glitch_ch[0]}",
-        )
+        t0_r, dt_r, h_r = _read_gwf_channel(gwf_path, raw_ch[0])
+        _, _, h_g = _read_gwf_channel(gwf_path, glitch_ch[0])
+        return t0_r, dt_r, h_r - h_g, f"{raw_ch[0]} - {glitch_ch[0]}"
+    if len(ifo_ch) == 1:
+        ch = ifo_ch[0]
+        print(f"  Reading sole {ifo} channel: {ch}")
+        t0, dt, h = _read_gwf_channel(gwf_path, ch)
+        return t0, dt, h, ch
     raise RuntimeError(f"Could not identify glitch-subtracted channel for {ifo} in {channels}")
 
 
@@ -244,11 +290,26 @@ def read_gwosc_hdf5(h5_path: Path):
     return t0, dt, strain
 
 
+def _matches_event(name: str) -> bool:
+    u = name.upper()
+    return EVENT_NAME.upper() in u or "191109" in u or "1257296" in u
+
+
 def prepare_strain_zenodo_glitch(raw_dir: Path, out_dir: Path) -> dict:
-    rec_id, matches = zenodo_find_files(
-        ZENODO_GLITCH_RECORDS,
-        lambda k: EVENT_NAME in k or "191109" in k,
-    )
+    rec_id, all_files = zenodo_get_files(ZENODO_GLITCH_RECORDS)
+    matches = [f for f in all_files if _matches_event(f.get("key", ""))]
+    if not matches:
+        # Some LVK releases bundle all events in a single .tar.gz / .zip archive
+        matches = [
+            f for f in all_files
+            if f.get("key", "").endswith((".tar.gz", ".tgz", ".tar", ".zip"))
+        ]
+    if not matches:
+        keys = [f.get("key", "") for f in all_files]
+        raise RuntimeError(
+            f"No GW191109 / archive file found in Zenodo record {rec_id}.\n"
+            f"Available files ({len(keys)}): {keys[:25]}"
+        )
     print(f"  Found {len(matches)} file(s) in Zenodo glitch record {rec_id}: {[m['key'] for m in matches]}")
 
     local_files = []
@@ -259,17 +320,21 @@ def prepare_strain_zenodo_glitch(raw_dir: Path, out_dir: Path) -> dict:
             if not extract_dir.exists():
                 with tarfile.open(p, "r:*") as tf:
                     tf.extractall(extract_dir)
-            local_files.extend(sorted(extract_dir.rglob("*.gwf")))
-            local_files.extend(sorted(extract_dir.rglob("*.hdf5")))
-            local_files.extend(sorted(extract_dir.rglob("*.h5")))
+            extracted = (
+                sorted(extract_dir.rglob("*.gwf"))
+                + sorted(extract_dir.rglob("*.hdf5"))
+                + sorted(extract_dir.rglob("*.h5"))
+            )
+            ev_files = [f for f in extracted if _matches_event(str(f))]
+            local_files.extend(ev_files if ev_files else extracted)
         else:
             local_files.append(p)
 
     strain_info = {}
     for ifo in IFOS:
-        ifo_files = [p for p in local_files if f"{ifo}" in p.name]
+        ifo_files = [p for p in local_files if ifo in p.name]
         if not ifo_files:
-            raise RuntimeError(f"No glitch-subtracted file found for {ifo} in {local_files}")
+            raise RuntimeError(f"No glitch-subtracted file found for {ifo} in {[str(p) for p in local_files[:20]]}")
         # Prefer .gwf (BayesWave frames) or .hdf5/.h5
         ifo_files.sort(key=lambda p: (0 if p.suffix == ".gwf" else 1, p.name))
         src = ifo_files[0]
