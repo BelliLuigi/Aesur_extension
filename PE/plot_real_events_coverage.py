@@ -9,6 +9,7 @@ Usage:
     .venv/bin/python PE/plot_real_events_coverage.py
 """
 
+import argparse
 import os
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 
@@ -22,6 +23,8 @@ import numpy as np
 SXS_H5 = "datasets/sxs_dataset_prec.h5"
 OUT_PNG = "PE/out/real_events_param_space.png"
 OUT_PDF = "PE/out/real_events_param_space.pdf"
+SLIDE_OUT_PNG = "PE/out/real_events_param_space_slide.png"
+SLIDE_OUT_PDF = "PE/out/real_events_param_space_slide.pdf"
 
 # Published GWTC-1 / GWTC-2.1 / GWTC-3 catalog medians and 90% symmetric credible intervals
 # Colorblind-safe Okabe-Ito / Tol scientific palette
@@ -159,23 +162,54 @@ def load_sxs_params(path: str):
 
 
 def main():
-    os.makedirs(os.path.dirname(OUT_PNG), exist_ok=True)
+    parser = argparse.ArgumentParser(description="Plot (q, chi_eff, chi_p) parameter-space coverage.")
+    parser.add_argument(
+        "--slide",
+        action="store_true",
+        help="Generate 2x2 slide version (no suptitle, 3 plots + 1 legend panel) sized for 16:9 Beamer.",
+    )
+    args = parser.parse_args()
+
+    out_png = SLIDE_OUT_PNG if args.slide else OUT_PNG
+    out_pdf = SLIDE_OUT_PDF if args.slide else OUT_PDF
+    os.makedirs(os.path.dirname(out_png), exist_ok=True)
     q_sxs, xe_sxs, xp_sxs, in_dom = load_sxs_params(SXS_H5)
 
-    rc_style = {
-        "font.family": "serif",
-        "mathtext.fontset": "stix",
-        "axes.linewidth": 0.85,
-        "xtick.direction": "in",
-        "ytick.direction": "in",
-        "xtick.labelsize": 9.8,
-        "ytick.labelsize": 9.8,
-        "axes.labelsize": 11.5,
-        "axes.titlesize": 11.8,
-    }
+    if args.slide:
+        rc_style = {
+            "font.family": "serif",
+            "mathtext.fontset": "stix",
+            "pdf.fonttype": 42,
+            "ps.fonttype": 42,
+            "axes.linewidth": 0.9,
+            "xtick.direction": "in",
+            "ytick.direction": "in",
+            "xtick.labelsize": 10.5,
+            "ytick.labelsize": 10.5,
+            "axes.labelsize": 12.0,
+            "axes.titlesize": 12.2,
+        }
+    else:
+        rc_style = {
+            "font.family": "serif",
+            "mathtext.fontset": "stix",
+            "axes.linewidth": 0.85,
+            "xtick.direction": "in",
+            "ytick.direction": "in",
+            "xtick.labelsize": 9.8,
+            "ytick.labelsize": 9.8,
+            "axes.labelsize": 11.5,
+            "axes.titlesize": 11.8,
+        }
 
     with plt.rc_context(rc_style):
-        fig, axes = plt.subplots(1, 3, figsize=(15.6, 5.1), dpi=250)
+        if args.slide:
+            fig, grid = plt.subplots(2, 2, figsize=(10.9, 4.72), dpi=250)
+            axes = [grid[0, 0], grid[0, 1], grid[1, 0]]
+            leg_ax = grid[1, 1]
+            leg_ax.axis("off")
+        else:
+            fig, axes = plt.subplots(1, 3, figsize=(15.6, 5.1), dpi=250)
         fig.patch.set_facecolor("white")
 
         def style_ax(ax):
@@ -206,9 +240,9 @@ def main():
         ax.axhline(0.0, color="#8C939D", lw=0.75, ls=":", zorder=1)
         ax.set_xlim(0.85, 4.15)
         ax.set_ylim(-0.92, 0.92)
-        ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$")
-        ax.set_ylabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$")
-        ax.set_title(r"$q$ vs $\chi_{\mathrm{eff}}$")
+        ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$", labelpad=3)
+        ax.set_ylabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$", labelpad=3)
+        ax.set_title(r"$q$ vs $\chi_{\mathrm{eff}}$", pad=4)
 
         # Panel 2: (q, chi_p)
         ax = axes[1]
@@ -222,9 +256,9 @@ def main():
         draw_sxs(ax, q_sxs, xp_sxs)
         ax.set_xlim(0.85, 4.15)
         ax.set_ylim(-0.04, 1.02)
-        ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$")
-        ax.set_ylabel(r"Effective precessing spin $\chi_p$")
-        ax.set_title(r"$q$ vs $\chi_p$")
+        ax.set_xlabel(r"Mass ratio $q = m_1 / m_2$", labelpad=3)
+        ax.set_ylabel(r"Effective precessing spin $\chi_p$", labelpad=3)
+        ax.set_title(r"$q$ vs $\chi_p$", pad=4)
 
         # Panel 3: (chi_eff, chi_p)
         ax = axes[2]
@@ -238,9 +272,9 @@ def main():
         ax.axvline(0.0, color="#8C939D", lw=0.75, ls=":", zorder=1)
         ax.set_xlim(-0.92, 0.92)
         ax.set_ylim(-0.04, 1.02)
-        ax.set_xlabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$")
-        ax.set_ylabel(r"Effective precessing spin $\chi_p$")
-        ax.set_title(r"$\chi_{\mathrm{eff}}$ vs $\chi_p$  ($|\vec{\chi}_i| \leq 0.8$ domain)")
+        ax.set_xlabel(r"Effective aligned spin $\chi_{\mathrm{eff}}$", labelpad=3)
+        ax.set_ylabel(r"Effective precessing spin $\chi_p$", labelpad=3)
+        ax.set_title(r"$\chi_{\mathrm{eff}}$ vs $\chi_p$  ($|\vec{\chi}_i| \leq 0.8$ domain)", pad=4)
 
         # Plot 6 real LVK events with GWTC 90% CI error bars
         legend_handles = []
@@ -292,36 +326,58 @@ def main():
         )
         sxs_handle = plt.Line2D(
             [0], [0], marker="o", color="w", markerfacecolor="#7F95AC",
-            markersize=5.8, alpha=0.75, label="SXS NR catalog",
+            markersize=6.2 if args.slide else 5.8, alpha=0.75, label="SXS NR catalog",
         )
         all_handles = legend_handles + sxs_inj_handles + [domain_patch, sxs_handle]
 
-        fig.suptitle(
-            "Parameter-Space Coverage: Real LVK Events and Untouched SXS Holdout Injections",
-            fontsize=13.2, fontweight="bold", y=0.985,
-        )
-        leg = fig.legend(
-            handles=all_handles,
-            loc="lower center",
-            ncol=4,
-            frameon=True,
-            fancybox=True,
-            framealpha=0.98,
-            facecolor="#FAFAFB",
-            edgecolor="#C8CDD5",
-            fontsize=9.2,
-            bbox_to_anchor=(0.5, -0.045),
-            borderpad=0.65,
-            columnspacing=1.6,
-            labelspacing=0.45,
-        )
-        leg.get_frame().set_linewidth(0.9)
+        if args.slide:
+            leg = leg_ax.legend(
+                handles=all_handles,
+                loc="center",
+                ncol=2,
+                frameon=True,
+                fancybox=True,
+                framealpha=0.98,
+                facecolor="#FAFAFB",
+                edgecolor="#C8CDD5",
+                fontsize=10.8,
+                borderpad=0.8,
+                columnspacing=1.5,
+                labelspacing=0.6,
+                handletextpad=0.65,
+                markerscale=1.0,
+            )
+            leg.get_frame().set_linewidth(0.95)
+            fig.subplots_adjust(left=0.075, right=0.99, bottom=0.105, top=0.945, wspace=0.22, hspace=0.41)
+            fig.savefig(out_png, dpi=250, bbox_inches="tight", pad_inches=0.04, facecolor="white")
+            fig.savefig(out_pdf, bbox_inches="tight", pad_inches=0.04, facecolor="white")
+        else:
+            fig.suptitle(
+                "Parameter-Space Coverage: Real LVK Events and Untouched SXS Holdout Injections",
+                fontsize=13.2, fontweight="bold", y=0.985,
+            )
+            leg = fig.legend(
+                handles=all_handles,
+                loc="lower center",
+                ncol=4,
+                frameon=True,
+                fancybox=True,
+                framealpha=0.98,
+                facecolor="#FAFAFB",
+                edgecolor="#C8CDD5",
+                fontsize=9.2,
+                bbox_to_anchor=(0.5, -0.045),
+                borderpad=0.65,
+                columnspacing=1.6,
+                labelspacing=0.45,
+            )
+            leg.get_frame().set_linewidth(0.9)
 
-        fig.tight_layout(rect=[0.0, 0.125, 1.0, 0.94])
-        fig.savefig(OUT_PNG, dpi=250, bbox_inches="tight", facecolor="white")
-        fig.savefig(OUT_PDF, bbox_inches="tight", facecolor="white")
+            fig.tight_layout(rect=[0.0, 0.125, 1.0, 0.94])
+            fig.savefig(out_png, dpi=250, bbox_inches="tight", facecolor="white")
+            fig.savefig(out_pdf, bbox_inches="tight", facecolor="white")
         plt.close(fig)
-        print(f"Saved: {OUT_PNG} (and {OUT_PDF})")
+        print(f"Saved: {out_png} (and {out_pdf})")
 
 
 if __name__ == "__main__":

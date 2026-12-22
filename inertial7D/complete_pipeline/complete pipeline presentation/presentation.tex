@@ -15,6 +15,37 @@
 \setlength{\leftmargini}{1.05em}
 \setstretch{1.06}
 
+% === Presenter Notes ============================================
+% One-line toggle:
+%   \setbeameroption{hide notes}                      % slides only (final export)
+%   \setbeameroption{show notes}                      % notes page after each slide
+%   \setbeameroption{show only notes}                 % notes pages only
+%   \usepackage{pgfpages}
+%   \setbeameroption{show notes on second screen=right} % dual-screen (pympress/pdfpc)
+\setbeameroption{show notes}
+% Compact full-page notes layout (fits ~3x more text than default; no clipping)
+\setbeamertemplate{note page}{%
+  \begin{tikzpicture}[remember picture, overlay]
+    \fill[white] (current page.south west) rectangle (current page.north east);
+    \node[anchor=north west, inner sep=0pt, xshift=0.55cm, yshift=-0.45cm]
+      at (current page.north west) {%
+      \begin{minipage}[t]{\dimexpr\paperwidth-1.1cm\relax}
+        {\fontsize{8}{9.5}\selectfont\bfseries\color{jqdark!65}%
+          Notes --- \insertframetitle\hfill\insertframenumber}\par
+        \vspace{2pt}\hrule height 0.4pt\vspace{4pt}%
+        \fontsize{7.5}{9.2}\selectfont\color{black}%
+        \setbeamerfont{itemize/enumerate body}{size=\fontsize{7.5}{9.0}\selectfont}%
+        \setbeamerfont{itemize/enumerate subbody}{size=\fontsize{7.0}{8.5}\selectfont}%
+        \setlength{\parskip}{3pt}%
+        \setlength{\leftmargini}{1.0em}%
+        \setlength{\itemsep}{1.5pt}%
+        \insertnote%
+      \end{minipage}%
+    };
+  \end{tikzpicture}%
+}
+% Tip: if a single slide's note still exceeds one page, split it into two \note{...} blocks.
+
 % === Metadata ===================================================
 \title{AESur7dq3.5: extending AESur3dq8}
 \subtitle{7D Precessing Waveform Surrogate for BBH mergers}
@@ -28,6 +59,7 @@
 % TITLE
 % ============================================================
 \titleframe
+% \note{Add title slide notes here.}
 
 % ============================================================
 % PIPELINE OVERVIEW
@@ -85,6 +117,18 @@
     \footnotesize
     All three stages run in \textbf{float64} on $L=2048$ uniform time samples ($t \in [-3996, 98]\,M$) with separate amplitude $A(t)$ and phase $\phi(t)$ networks trained using \textbf{SOAP} and \texttt{L1 + MM} loss.
   \end{highlightbox}
+
+  \note{
+    This pipeline has three stages.
+
+    \begin{itemize}
+      \item \textbf{Stage 1 (IRMAE):} I train two unsupervised MLP autoencoders on 102,400 waveforms from NRSur7dq4v2 (80/10/10 train/val/test split, 10,240 test), one for amplitude (bottleneck $z = 128$) and one for phase ($z = 32$). Both are Implicit Rank Minimizing Autoencoders (IRMAEs): they insert 4 bias-free linear layers with no activation inside the bottleneck. Gradient descent through that linear stack acts as an implicit regularizer that suppresses redundant singular values, lowering the effective rank of the latent space so the decoder generalizes and compresses better. Compared to L1 or L2 regularization on the bottleneck, which were tried earlier, IRMAE gives stronger compression; in an analogous setup, my supervising PhD student reached essentially lossless compression on his dataset.
+
+      \item \textbf{Stage 2 (Mapper + Decoder):} I discard the encoder and the 4 linear bottleneck layers and keep only the decoder. I restrict $q$ from $[1, 4]$ to $[1, 3.5]$ because the current setup misses a cluster of waveforms at $q > 3.5$ (182 of 10,240 test cases, 1.78\%, have mismatch $> 10^{-3}$). After SVD pruning of the latent space, the amplitude latent shrinks from 128 to 98 (23.4\% smaller) and the phase latent from 32 to 20 (37.5\% smaller). I then attach a residual mapper from the 7 physical parameters $(q, \vec{\chi}_1, \vec{\chi}_2)$ to the pruned latent vector and train in two steps: 1,500 epochs with the decoder frozen, then 3,000 epochs with all weights unfrozen.
+    
+      \item \textbf{Stage 3 (SXS fine-tuning):} I fine-tune the full Stage 2 network (mapper and decoder both unfrozen) on precessing SXS NR waveforms in the same $q \in [1, 3.5]$ domain. Out of 634 total SXS waveforms, 572 fall inside $q \le 3.5$, split 70/15/15 into 400 train, 86 validation, and 86 untouched test.
+    \end{itemize}
+  }
 \end{frame}
 
 \begin{frame}{Dataset: NRSur7dq4v2 ($N = 102{,}400$)}
@@ -93,6 +137,16 @@
     \includegraphics[width=1\linewidth]{figs/nrsur_param_counts.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    This shows the parameter distribution of the 102,400 waveforms I generated with NRSur7dq4v2. The mass ratio $q \in [1, 4]$ and all six individual spin components $\chi_{1x,y,z}, \chi_{2x,y,z} \in [-0.8, 0.8]$ have nearly flat 1D marginals. Because $\chi_{\mathrm{eff}}$ is a mass-weighted sum of $\chi_{1z}$ and $\chi_{2z}$, it forms a bell-shaped distribution centered at zero, while $\chi_p$ piles up near $0.8$. In practice, 96.3\% of the binaries have $|\vec{\chi}_1| > 0.7$ (same for $|\vec{\chi}_2|$, mean magnitude $0.789$) and 46.5\% have $\chi_p > 0.7$, which puts most samples in the high-spin, strongly precessing regime that is hardest for the network to learn.
+
+    To build this dataset:
+    \begin{itemize}
+      \item \textbf{Mass ratio sampling:} $q \in [1, 4]$ is spread evenly across the interval without leaving random gaps or clumps.
+      \item \textbf{Spin sampling:} If you pick spins uniformly inside a 3D sphere, almost none land near $\pm 0.8$ along any axis. Instead, I reshape the samples so each individual spin component is flat from $-0.8$ to $+0.8$ while keeping the total spin magnitude $|\vec{\chi}_i| \le 0.8$. That naturally pushes more points toward high-spin binaries.
+      \item \textbf{Waveform evaluation:} Each waveform starts at $t_{\mathrm{ref}} = t_{\mathrm{peak}} - 4300\,M$ and is saved on 2,048 evenly spaced time steps from $-3996\,M$ to $+98\,M$ ($\Delta t = 2\,M$, merger peak at $t = 0$). I interpolate the slowly varying modes and rotation angles in the co-orbital frame first, then rotate once into the inertial frame to obtain the $(2, 2)$ mode with minimal numerical error.
+    \end{itemize}
+  }
 \end{frame}
 
 \begin{frame}{Dataset:SXS ($N = 634$)}
@@ -101,6 +155,16 @@
     \includegraphics[width=1\linewidth]{figs/sxs_param_counts.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    From the SXS catalog, I selected 634 non-eccentric BBH waveforms (both precessing and non-precessing) inside $q \in [1, 4]$ and $|\vec{\chi}_i| \le 0.8$. Each simulation has to be long enough that the initial junk radiation has settled before $t_{\mathrm{ref}} = t_{\mathrm{peak}} - 4300\,M$, so both the reference time and the $[-3996, +98]\,M$ waveform window are clean. When I restrict the mass ratio to $q \in [1, 3.5]$, the dataset drops from 634 to 572 waveforms.
+
+    Because raw SXS data and NRSur7dq4v2 describe the same binary with different conventions, I aligned every SXS simulation to match NRSur7dq4v2 before using it (otherwise even NRSur7dq4v2 itself gets a large mismatch on the unaligned data):
+    \begin{itemize}
+      \item \textbf{Same starting clock:} SXS metadata records spins at a different time for each simulation. Since precessing spins wobble over time, I read the masses and spins directly at $t_{\mathrm{ref}} = t_{\mathrm{peak}} - 4300\,M$ and always label the heavier black hole as BH1 ($q \ge 1$).
+      \item \textbf{Same 3D axes:} Raw SXS simulations can start tilted in space. I rotate both the waveform modes and the spin vectors together at $t_{\mathrm{ref}}$ so $+z$ points along the orbit's rotation axis and $+x$ points from BH2 to BH1, then take the $(2, 2)$ mode.
+      \item \textbf{Same sign and starting phase:} SXS and NRSur7dq4v2 use opposite overall signs for the $(2, 2)$ mode. I align the starting phase, flip the sign to match NRSur7dq4v2, and make sure the vector from BH2 to BH1 points along $+x$ rather than $-x$ (otherwise a $180^\circ$ flip leaves the waveform unchanged while reversing the in-plane spins).
+    \end{itemize}
+  }
 \end{frame}
 
 % ============================================================
@@ -115,7 +179,7 @@
     \begin{column}{0.48\textwidth}
       \begin{block}{Architecture (Dual Narrow IRMAE)}
         \begin{itemize}\setlength\itemsep{0.5pt}\setlength\parskip{0pt}
-          \item Symmetric MLP ($n\!=\!192$, GELU, \texttt{f64}):\\
+          \item Symmetric MLP (GELU, \texttt{f64}):\\
             $2048\!\to\!384^{\times 3}\!\to\!192^{\times 2}\!\to\!z\!\to\!\text{LM}^{\times 4}\!\to\!\text{Dec}$.
           \item \textbf{4 bias-free linear matrices} ($z\times z$) enforce implicit low-rank latents.
           \item \textbf{Amp}: $z\!=\!128$ (2.50M params).
@@ -151,6 +215,18 @@
       \end{block}
     \end{column}
   \end{columns}
+  \note{%
+    \setbeamerfont{itemize/enumerate body}{size=\fontsize{6.2}{7.5}\selectfont}%
+    \fontsize{6.2}{7.5}\selectfont
+    \setlength{\parskip}{2pt}%
+    \begin{itemize}\setlength\itemsep{1pt}
+      \item \textbf{Architecture:} Each IRMAE is a symmetric MLP (GELU, \texttt{float64}) going $2048 \to 384^{\times 3} \to 192^{\times 2} \to z$, followed by 4 bias-free linear matrices ($z \times z$) in the bottleneck and a mirrored decoder ($z = 128$ for amplitude, $z = 32$ for phase). I drop sharply from 2,048 to 384 in the first layer to keep the parameter count low; earlier tests showed that wider hidden layers did not improve accuracy.
+      \item \textbf{Size:} About 2.50M parameters for the amplitude autoencoder and 2.41M for the phase one.
+      \item \textbf{Training:} I train on the full $q \in [1, 4]$ dataset with the SOAP optimizer (batch size 512, gradient clipping at 1.0) for 3,000 epochs: 50 epochs of warmup, then cosine annealing from $10^{-3}$ down to $10^{-7}$. Weight decay is $0$ for amplitude and $10^{-4}$ on the encoder/decoder for phase, chosen empirically.
+      \item \textbf{Loss:} Suggested by Tasos, it combines a log-mismatch term $\log(\mathcal{M} + \epsilon)$ ($\epsilon = 10^{-11}$) with a Smooth L1 term weighted by $\lambda = 10$ (Smooth L1 behaves like L1 for large errors and switches to L2 below $\beta = 10^{-5}$). Early in training, the Smooth L1 term dominates and pulls the waveform into the right place; once errors are small, the log-mismatch term takes over and keeps pushing the mismatch down across orders of magnitude.
+    \end{itemize}
+    \includegraphics[width=0.7\linewidth]{figs/l1mm_loss_decomposition.pdf}
+  }
 \end{frame}
 
 \begin{frame}{Test Mismatch Distribution}
@@ -159,6 +235,13 @@
     \includegraphics[width=1\linewidth]{figs/stage1_mismatch_counts.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    This shows the Stage 1 test-set mismatch distribution ($N = 10{,}240$, full $q \in [1, 4]$). Two points stand out:
+    \begin{itemize}
+      \item \textbf{Phase dominates the error:} The phase-only median mismatch ($9.05 \times 10^{-7}$) is nearly 50 times larger than the amplitude-only median ($1.93 \times 10^{-8}$), so the joint distribution ($9.25 \times 10^{-7}$ median, $1.06 \times 10^{-5}$ at p90) follows the phase curve almost completely.
+      \item \textbf{High-mismatch tail:} There is a tail of 182 waveforms (1.78\%) with mismatch $> 10^{-3}$. Because this same tail persisted in the next stage and consists entirely of binaries with $q > 3.5$, I cut the parameter space to $q \in [1, 3.5]$.
+    \end{itemize}
+  }
 \end{frame}
 
 % ============================================================
@@ -203,6 +286,15 @@
       \end{block}
     \end{column}
   \end{columns}
+  \note{
+    Details on Stage 2:
+    \begin{itemize}
+      \item \textbf{Architecture:} I attach a residual MLP mapper (\texttt{ResMapper}) that takes the 7 standardized parameters $(q, \vec{\chi}_1, \vec{\chi}_2)$ through width 384 with 4 pre-activation residual blocks ($h \leftarrow h + W_i\,\mathrm{GELU}(h)$) into the pruned bottleneck of the Stage 1 decoder.
+      \item \textbf{Pruning:} The unused directions in the Stage 1 latent space are tilted combinations of neurons, not single neurons. So I run PCA/SVD to rotate into the cloud's main directions, keep only those with spread $\sigma_k / \sigma_0 > 10^{-4}$, and absorb the shift and rotation directly into the decoder's first layer weights and bias. That lets the mapper predict a smaller, clean latent vector directly ($128 \to 98$ for amplitude, $32 \to 20$ for phase).
+      \item \textbf{Loss \& domain:} Same \texttt{L1MM} loss as Stage 1, trained on the restricted mass-ratio range $q \in [1.0, 3.5]$ with SOAP (batch size 512, weight decay $10^{-5}$, gradient clipping at 1.0).
+      \item \textbf{Two-phase training:} First, 1,500 epochs with the decoder frozen so only the mapper trains (cosine LR $10^{-3} \to 5 \times 10^{-5}$). Then, 3,000 epochs with all weights unfrozen so the mapper and decoder adapt together (cosine LR $10^{-3} \to 10^{-7}$).
+    \end{itemize}
+  }
 \end{frame}
 
 \begin{frame}{Test-Set Mismatch Distribution}
@@ -211,6 +303,9 @@
     \includegraphics[width=1\linewidth]{figs/stage2_mismatch_counts.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    This is the mismatch distribution on the test set, we see the Amplitude (green), Phase (dashed orange), and overall Mismatch distribution (blue).  
+  }
 \end{frame}
 
 % ============================================================
@@ -225,8 +320,8 @@
     \begin{column}{0.48\textwidth}
       \begin{block}{Architecture (Same as Stage 2)}
         \begin{itemize}\setlength\itemsep{1pt}
-          \item Dual-branch \texttt{ResFull} (\texttt{ResMapper} $7\!\to\!384^{\times 4}\!\to\!z_r$ + pruned \texttt{NarrowDecoder}): Amp $z_A\!=\!98$ (1.85M), Phase $z_\phi\!=\!20$ (1.80M).
-          \item Initialized from Stage 2 \texttt{QR\_pr} best checkpoints; \textbf{mapper and decoder both unfrozen}.
+          \item Dual-branch MLP (\texttt{Mapper} $7\!\to\!384^{\times 4}\!\to\!z_r$ + pruned \texttt{Decoder}): Amp $z_A\!=\!98$ (1.85M), Phase $z_\phi\!=\!20$ (1.80M).
+          \item Initialized from Stage 2 best checkpoints; \textbf{mapper and decoder both unfrozen}.
         \end{itemize}
       \end{block}
 
@@ -241,14 +336,17 @@
     \begin{column}{0.49\textwidth}
       \begin{block}{SXS Dataset \& Stratified Training}
         \begin{itemize}\setlength\itemsep{1pt}
-          \item \textbf{Dataset}: Precessing SXS NR (\texttt{sxs\_dataset\_prec.h5}), $q \in [1.0, 3.5]$ ($N\!=\!572$).
-          \item \textbf{Split}: \textbf{400 train} / \textbf{86 val} / \textbf{86 untouched test}.
+          \item \textbf{Dataset}: Precessing SXS NR, $q \in [1.0, 3.5]$ ($N\!=\!572$).
+          \item \textbf{Split}: \textbf{400 train} / \textbf{86 val} / \textbf{86 test}.
           \item \textbf{Optimizer}: SOAP, batch 64, $\mathrm{wd}\!=\!10^{-5}$, clip 1.0.
-          \item \textbf{Schedule}: \textbf{1,000 epochs}, 30-ep warmup + cosine $10^{-4}\!\to\!10^{-7}$.
+          \item \textbf{Schedule}: \textbf{1,000 epochs}, 30 epochs warmup + cosine $10^{-4}\!\to\!10^{-7}$.
         \end{itemize}
       \end{block}
     \end{column}
   \end{columns}
+  \note{
+    Very similar to 2nd stage, changes only the dataset, but I already talked about it.
+  }
 \end{frame}
 
 \begin{frame}{SXS Holdout Test Mismatch Distribution (\texttt{ep1000})}
@@ -257,6 +355,9 @@
     \includegraphics[width=1\linewidth]{figs/stage3_mismatch_counts.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+   Here we have the mismatch distribution on the SXS dataset test set. On the left the comparison between pre-finetune and post-finetune performance of the newtowork. ON the right the breadown in the components.
+  }
 \end{frame}
 
 \begin{frame}{NRSur7dq4v2 vs Finetuned NN}
@@ -265,41 +366,169 @@
     \includegraphics[width=1\linewidth]{figs/stage3_nrsur_vs_ft_counts.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    It is more interesting this plot: compares the performances of the NRSur7dq4v2 on the SXS test set vs the NN I trained. 
+  }
 \end{frame}
 
 
-\begin{frame}{SXS Test Reconstruction --- Best Waveform}
+\begin{frame}{SXS Test Reconstruction: Best Waveform}
   \vspace{-0.25cm}
   \begin{center}
-    \includegraphics[width=0.98\linewidth]{figs/wf_best.pdf}
+    \includegraphics[width=1.05\linewidth]{figs/wf_best.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    Here I show reconstructed waveforms from the untouched SXS test set, starting with the best case: SXS:BBH:2382 ($q = 1.50$, $\chi_{\mathrm{eff}} = 0.00$, $\chi_p = 0.50$), with joint mismatch $\mathcal{M}_{\mathrm{FT}} = 4.09 \times 10^{-7}$ ($\mathcal{M}_A = 1.17 \times 10^{-8}$, $\mathcal{M}_\phi = 3.96 \times 10^{-7}$). The prediction overlaps the SXS truth across the full inspiral and the merger-ringdown zoom on the right. In the bottom panels, both curves show the error: orange is the real-part residual $\mathrm{Re}(\hat{h}_{22} - h_{22})$, and red is the total complex error magnitude $|\hat{h}_{22} - h_{22}|$. The error stays around $10^{-4}$ during inspiral, rises to roughly $6.5 \times 10^{-4}$ at merger ($t = 0$), and has one small spike near $1.3 \times 10^{-3}$ in late ringdown where the signal itself is close to zero.
+  }
 \end{frame}
 
-\begin{frame}{SXS Test Reconstruction --- Median Waveform}
+\begin{frame}{SXS Test Reconstruction: Median Waveform}
   \vspace{-0.25cm}
   \begin{center}
-    \includegraphics[width=0.98\linewidth]{figs/wf_median.pdf}
+    \includegraphics[width=1.05\linewidth]{figs/wf_median.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    This is the median SXS test waveform: SXS:BBH:3380 ($q = 2.22$, $\chi_{\mathrm{eff}} = -0.56$, $\chi_p = 0.58$), a strongly precessing system with negative aligned spin. The joint mismatch is $\mathcal{M}_{\mathrm{FT}} = 2.80 \times 10^{-4}$ ($\mathcal{M}_A = 6.23 \times 10^{-5}$, $\mathcal{M}_\phi = 2.19 \times 10^{-4}$), so phase again accounts for most of the error. Visually, the prediction still sits right on top of the SXS truth across both the inspiral and the merger-ringdown zoom; the complex residual $|\hat{h}_{22} - h_{22}|$ stays at a few $10^{-3}$ during inspiral and peaks near $0.02$ just after merger.
+  }
 \end{frame}
 
-\begin{frame}{SXS Test Reconstruction --- Worst Waveform}
+\begin{frame}{SXS Test Reconstruction: Worst Waveform}
   \vspace{-0.25cm}
   \begin{center}
-    \includegraphics[width=0.98\linewidth]{figs/wf_worst.pdf}
+    \includegraphics[width=1.05\linewidth]{figs/wf_worst.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    This is the worst SXS test waveform: SXS:BBH:3514 ($q = 1.00$, $\chi_{\mathrm{eff}} = -0.40$, $\chi_p = 0.79$), right at the high-precession edge of the training domain. The joint mismatch is $\mathcal{M}_{\mathrm{FT}} = 9.99 \times 10^{-3}$, and almost all of it comes from the phase ($\mathcal{M}_\phi = 9.96 \times 10^{-3}$) while the amplitude stays accurate ($\mathcal{M}_A = 8.70 \times 10^{-6}$, over 1,000 times smaller). In the merger-ringdown zoom you can see this directly as a slight horizontal phase shift between the prediction and the SXS truth: the error grows smoothly across the inspiral and peaks around $0.11$ right at merger ($t = 0$).
+  }
 \end{frame}
 
-\begin{frame}{SXS Test Reconstruction --- Random Waveform}
+\begin{frame}{SXS Test Reconstruction: Random Waveform}
   \vspace{-0.25cm}
   \begin{center}
-    \includegraphics[width=0.98\linewidth]{figs/wf_random.pdf}
+    \includegraphics[width=1.05\linewidth]{figs/wf_random.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+  No notes on this waveform.
+  }
 \end{frame}
 
+
+\section{Parameter Estimation}
+\sectionframe{04}{Parameter Estimation}
+
+\begin{frame}{Selected signals}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/real_events_param_space_slide.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    In order to test PE i selected 9 signals, 3 from the SXS test set that cover higher mass ratios, and 6 real ones from GWOSC. Here I plotted them in the parameter space, I think it allows me to cover most of it. 
+  }
+\end{frame}
+
+\begin{frame}{PE: GW150914}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1\linewidth]{figs/pe_corner_GW150914.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: GW200129\_065458}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_GW200129_065458.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: GW191109\_010717}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_GW191109_010717.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: GW190519\_153544}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_GW190519_153544.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: GW190517\_055101}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_GW190517_055101.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: GW190929\_012149}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_GW190929_012149.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: SXS:BBH:3328}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_3328.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: SXS:BBH:3292}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_3292.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
+
+\begin{frame}{PE: SXS:BBH:2153}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_2153.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
+\end{frame}
 
 % ============================================================
 % CLOSING
@@ -315,6 +544,9 @@
     \includegraphics[width=1\linewidth]{figs/appendix_ae_vs_mapper_tail.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
 \end{frame}
 
 \begin{frame}[noframenumbering]{Backup: Tail Population Comparison}
@@ -323,6 +555,9 @@
     \includegraphics[height=5.75cm]{figs/appendix_tail_population.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
 \end{frame}
 
 \begin{frame}[noframenumbering]{Backup: Tail Diagnostics: Worst Case}
@@ -331,6 +566,9 @@
     \includegraphics[width=1\linewidth]{figs/appendix_tail_rank_1.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
 \end{frame}
 
 \begin{frame}[noframenumbering]{Backup: Tail Diagnostics: 70th Worst Case }
@@ -339,6 +577,9 @@
     \includegraphics[width=1\linewidth]{figs/appendix_tail_rank_70.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
 \end{frame}
 
 \begin{frame}[noframenumbering]{Backup: Tail Diagnostics: 150th Worst Case}
@@ -347,6 +588,9 @@
     \includegraphics[width=1\linewidth]{figs/appendix_tail_rank_150.pdf}
   \end{center}
   \vspace{-0.25cm}
+  \note{
+    % Add speaker notes for this slide here
+  }
 \end{frame}
 
 \end{document}
