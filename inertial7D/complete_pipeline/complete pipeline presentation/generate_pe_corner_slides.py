@@ -205,7 +205,9 @@ def draw_sidebar(fig, mode, sig_name, model_handles, ref_handles, benchmarks, gw
     if ref_bench:
         dmeta = ref_bench.get("data_meta", {})
         if dmeta.get("sxs_name"):
-            meta_lines.append(("Signal", f"{dmeta['sxs_name']} (5 modes)"))
+            inj_modes = dmeta.get("injection_modes", "")
+            mode_short = "5 modes" if "5 modes" in inj_modes else (inj_modes or "NR inj.")
+            meta_lines.append(("Signal", f"{dmeta['sxs_name']} ({mode_short})"))
         else:
             ev_name = dmeta.get("event_name", sig_name)
             meta_lines.append(("Event", f"{ev_name}"))
@@ -229,7 +231,11 @@ def draw_sidebar(fig, mode, sig_name, model_handles, ref_handles, benchmarks, gw
     y -= 0.050
 
     # Reference / Truth table (larger font)
-    ref_header = "GWOSC (median, 90% CI)" if gwosc_ref is not None else "Injected SXS NR Truth"
+    if gwosc_ref is not None:
+        cat_lbl = gwosc_ref.get("_source", {}).get("catalog", "GWTC")
+        ref_header = f"{cat_lbl} (median, 90% CI)"
+    else:
+        ref_header = "Injected SXS NR Truth"
     ax.text(0.055, y, ref_header, fontsize=10.2, fontweight="bold", color="#1A1D21", va="top", ha="left")
     y -= 0.100
 
@@ -360,10 +366,13 @@ def make_slide_corner(sig_name, runs_dir, fig_dir):
                         markerfacecolor="#1A1A1A", markeredgecolor="white",
                         markeredgewidth=0.6, linestyle="none", zorder=8,
                     )
+            ref_bench = next((benchmarks[m] for m in MODELS if m in benchmarks), None)
+            inj_modes = (ref_bench or {}).get("data_meta", {}).get("injection_modes", "")
+            mode_short = "5 modes" if "5 modes" in inj_modes else (inj_modes or "NR inj.")
             ref_handles.append(
                 plt.Line2D(
                     [0], [0], color="#1A1A1A", lw=1.3, ls="-", marker="o",
-                    markersize=4.2, markeredgecolor="white", label="NR truth (5 modes)",
+                    markersize=4.2, markeredgecolor="white", label=f"NR truth ({mode_short})",
                 )
             )
         elif gwosc_ref is not None:
@@ -394,10 +403,11 @@ def make_slide_corner(sig_name, runs_dir, fig_dir):
                         alpha=0.82,
                         zorder=7,
                     )
+            cat_short = gwosc_ref.get("_source", {}).get("catalog", "GWTC")
             ref_handles.append(
                 plt.Line2D(
                     [0], [0], color="#1A1D21", lw=1.25, ls="--", marker="D",
-                    markersize=4.3, markeredgecolor="white", label="GWOSC med & 90%",
+                    markersize=4.3, markeredgecolor="white", label=f"{cat_short} med & 90%",
                 )
             )
 

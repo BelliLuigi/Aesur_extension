@@ -211,7 +211,7 @@
           \mathcal{M}_\phi = 2\sum_t w_t \sin^2\!\left(\tfrac{\Delta\phi_t}{2}\right)
         \]
         where $\Delta y_t$ is $\Delta A_t$ (amp) or $\Delta\phi_t$ (phase);\\
-        $\lambda\!=\!10.0$, $\beta\!=\!10^{-5}$, $\epsilon\!=\!10^{-11}$ (energy-weighted).
+        $\lambda\!=\!10.0$, $\beta\!=\!10^{-5}$, $\epsilon\!=\!10^{-11}$.
       \end{block}
     \end{column}
   \end{columns}
@@ -427,7 +427,13 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    In order to test PE i selected 9 signals, 3 from the SXS test set that cover higher mass ratios, and 6 real ones from GWOSC. Here I plotted them in the parameter space, I think it allows me to cover most of it. 
+    To test parameter estimation, I selected 9 signals covering the $q \in [1, 3.5]$, $|\vec{\chi}_i| \le 0.8$ prior domain: 6 real events from the LIGO-Virgo catalogs and 3 injections from the SXS test set. The 6 real events sit at lower-to-moderate mass ratios while spanning negative to positive $\chi_{\mathrm{eff}}$ and moderate to strong precession. The 3 SXS injections fill in the higher mass-ratio region, covering both positive and negative $\chi_{\mathrm{eff}}$ as well as strongly precessing and non-precessing binaries.
+
+
+    NOTE on Data Retrieval (fetch\_gwosc\_reference.py):
+
+
+    Because the GWOSC web summary table does not list $\chi_p$ (only $\chi_{\mathrm{eff}}$), I retrieved the reference values directly from the official IGWN posterior-sample releases hosted on Zenodo (linked by GWOSC): GWTC-2.1 (record 6513631) for GW150914, GW190517, GW190519, and GW190929, and GWTC-3 (record 8177023) for GW191109 and GW200129. From each event's \texttt{C01:Mixed} posterior samples, I computed the median and 90\% credible interval (5th to 95th percentiles) for $\mathcal{M}_c$, $q$, $d_L$, $\chi_{\mathrm{eff}}$, and $\chi_p$.
   }
 \end{frame}
 
@@ -438,7 +444,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    I ran PE on all 9 signals with the three $(2,2)$-only models: NRSur7dq4, NRSur7dq4v2, and my fine-tuned SXS network. The first event is GW150914, a nearly equal-mass binary ($q \approx 1.14$) with near-zero aligned spin ($\chi_{\mathrm{eff}} \approx -0.04$) and a broad $\chi_p$ posterior centered near $0.51$. All three posteriors sit right on top of each other in every 1D and 2D panel, and they agree with the published GWTC-2.1 90\% credible interval (gray bands and error bars).
   }
 \end{frame}
 
@@ -449,8 +455,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
-  }
+    GW200129\_065458 is a nearly equal-mass event ($q \approx 1.17$, with a tail extending past $2$) with a small positive aligned spin ($\chi_{\mathrm{eff}} \approx +0.11$) and noticeable precession ($\chi_p \approx 0.52$, peaking near $0.6$). All three $(2,2)$-only models sit right on top of each other in every 1D and 2D panel and match the published GWTC-3 90\% credible interval.  }
 \end{frame}
 
 \begin{frame}{PE: GW191109\_010717}
@@ -460,7 +465,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    GW191109\_010717 is a heavy, strongly precessing binary with negative aligned spin (GWTC-3: $\mathcal{M}_c \approx 60.1\,M_\odot$, $q \approx 1.37$, $\chi_{\mathrm{eff}} \approx -0.29$, $\chi_p \approx 0.63$). With $(2,2)$-only templates, the posterior splits into two distinct modes: one near the GWTC-3 solution ($q \approx 1.3$, $\mathcal{M}_c \approx 60$--$65\,M_\odot$) and a second island at high mass ratio ($q \approx 3$--$3.5$, $\mathcal{M}_c \approx 50\,M_\odot$, closer $d_L$, more negative $\chi_{\mathrm{eff}}$). All three models find the exact same two modes, but they weight them differently: my fine-tuned SXS network puts noticeably more weight on the low-$q$ mode matching GWTC-3 than NRSur7dq4v2 and NRSur7dq4 do.
   }
 \end{frame}
 
@@ -471,7 +476,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+        GW190519\_153544 is a heavy, distant binary ($\mathcal{M}_c \approx 65.1\,M_\odot$, $d_L \approx 2600\,\mathrm{Mpc}$) with a moderate mass ratio ($q \approx 1.59$, tail reaching near $3$), positive aligned spin ($\chi_{\mathrm{eff}} \approx +0.33$), and moderate precession ($\chi_p \approx 0.45$). All three $(2,2)$-only models sit right on top of each other in every panel and line up cleanly with the published GWTC-2.1 medians and 90\% credible intervals.
   }
 \end{frame}
 
@@ -482,7 +487,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+        GW190517\_055101 has the highest positive aligned spin among the 6 real events ($\chi_{\mathrm{eff}} \approx +0.49$), with a moderate mass ratio ($q \approx 1.62$, with a tail extending past $3$) and moderate precession ($\chi_p \approx 0.55$). All three $(2,2)$-only models agree closely across every panel and fall cleanly inside the published GWTC-2.1 90\% credible intervals, with only minor sampling noise on the outer 95\% contour at high $q$.
   }
 \end{frame}
 
@@ -493,41 +498,146 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    GW190929\_012149 has the highest mass ratio and widest uncertainties among the 6 real events (GWTC-2.1: $q \approx 2.48$, $\mathcal{M}_c \approx 55.5\,M_\odot$, $d_L \approx 3125\,\mathrm{Mpc}$), with near-zero aligned spin ($\chi_{\mathrm{eff}} \approx -0.03$) and lower precession ($\chi_p \approx 0.31$). Because it is a quieter, distant signal, the posteriors are broad and our $q$ distribution is truncated at the $q = 3.5$ prior boundary. All three $(2,2)$-only models sit right on top of each other across every panel and agree cleanly with the GWTC-2.1 90\% credible intervals.
   }
 \end{frame}
 
-\begin{frame}{PE: SXS:BBH:3328}
+\begin{frame}{PE: SXS:BBH:3328,  $l=2, m=0,\pm 1, \pm 2$}
   \vspace{-0.25cm}
   \begin{center}
     \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_3328.pdf}
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    SXS:BBH:3328 is a high mass-ratio, strongly precessing injection ($q = 2.756$, $\chi_{\mathrm{eff}} = +0.239$, $\chi_p = 0.616$, $\mathcal{M}_c = 30.03\,M_\odot$, $d_L = 1200\,\mathrm{Mpc}$) with all 5 $\ell = 2$ modes included in the signal. Because the templates only model the $(2,2)$ mode, the recovered posteriors are clearly biased: $\mathcal{M}_c$ shifts up near $31.7\,M_\odot$, $\chi_{\mathrm{eff}}$ shifts above $0.35$ (outside the 95\% contour), and $q$ drops near $2.4$. All three models shift by the exact same amount, so this bias comes from missing modes in the template rather than from my neural network.
   }
 \end{frame}
 
-\begin{frame}{PE: SXS:BBH:3292}
+\begin{frame}{PE: SXS:BBH:3328,  $l=2, m=2$}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_3328_22only.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    This is the same SXS:BBH:3328 system, but injected with only the $(2,2)$ mode to match the templates. The bias seen in the 5-mode run disappears completely: all three models sit right on top of each other and recover every injected parameter inside the 68\% contour. That confirms the large shift in the 5-mode run came from missing $m \neq \pm 2$ modes, not from a surrogate error.
+  }
+\end{frame}
+
+\begin{frame}{PE: SXS:BBH:3292,  $l=2, m=0,\pm 1, \pm 2$}
   \vspace{-0.25cm}
   \begin{center}
     \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_3292.pdf}
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    SXS:BBH:3292 is the highest mass-ratio injection ($q = 3.140$) and combines negative aligned spin ($\chi_{\mathrm{eff}} = -0.246$) with strong precession ($\chi_p = 0.646$, $\mathcal{M}_c = 28.90\,M_\odot$). With all 5 $\ell = 2$ modes injected into a lower-SNR signal (13.1), the $(2,2)$-only templates again shift $\mathcal{M}_c$ upward near $32\,M_\odot$ and push $\chi_{\mathrm{eff}}$ close to $0$ (outside the 95\% contour). All three models still overlap tightly across every panel, matching the reference surrogates almost identically.
   }
 \end{frame}
 
-\begin{frame}{PE: SXS:BBH:2153}
+\begin{frame}{PE: SXS:BBH:3292,  $l=2, m=2$}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_3292_22only.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    With only the $(2,2)$ mode injected for SXS:BBH:3292, the shift shrinks compared to the 5-mode run and the true $\mathcal{M}_c$ and $\chi_{\mathrm{eff}}$ sit inside the 95\% contour, while $q$, $d_L$, and $\chi_p$ remain broad at this lower SNR (12.4). All three models agree closely in every panel, including the exact same slight offset driven by the low SNR and the $q \le 3.5$ prior cutoff.
+  }
+\end{frame}
+
+\begin{frame}{PE: SXS:BBH:2153,  $l=2, m=0,\pm 1, \pm 2$}
   \vspace{-0.25cm}
   \begin{center}
     \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_2153.pdf}
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    SXS:BBH:2153 is a high mass-ratio, non-precessing control case ($q = 3.000$, $\chi_{\mathrm{eff}} = +0.150$, $\chi_p = 0.000$, $\mathcal{M}_c = 29.30\,M_\odot$). Because there is no precession, the extra $m \neq \pm 2$ modes add almost no power (SNR only rises from 17.6 to 17.7), so all three $(2,2)$-only models recover every true parameter right near the peak of the posterior. The $\chi_p$ distribution peaks around $0.2$ simply because $\chi_p \ge 0$ by definition.
   }
+\end{frame}
+
+\begin{frame}{PE: SXS:BBH:2153,  $l=2, m=2$}
+  \vspace{-0.25cm}
+  \begin{center}
+    \includegraphics[width=1.05\linewidth]{figs/pe_corner_sxs_2153_22only.pdf}
+  \end{center}
+  \vspace{-0.25cm}
+  \note{
+    With only the $(2,2)$ mode injected for SXS:BBH:2153, the result is almost indistinguishable from the 5-mode run (SNR 17.6 vs 17.7). All three models sit right on top of each other and recover the true parameters cleanly, confirming that the missing-mode bias seen in SXS:BBH:3328 and SXS:BBH:3292 is driven by precession exciting the $m \neq \pm 2$ modes.
+  }
+\end{frame}
+
+\section{Future Work}
+\sectionframe{05}{Future Work}
+
+\begin{frame}{AESur7dq4: Proof of Concept}
+  \vspace{-0.28cm}
+  \begin{center}
+  \begin{tikzpicture}[
+    node distance=0.28cm and 0.75cm,
+    branch/.style={
+      rectangle, rounded corners=2pt, draw=jqdark, line width=0.8pt,
+      fill=white, text width=4.85cm, minimum height=0.62cm,
+      align=left, inner sep=3.2pt, font=\fontsize{6.6}{7.8}\selectfont
+    },
+    rot/.style={
+      rectangle, rounded corners=2pt, draw=jqblue, line width=0.95pt,
+      fill=jqblue!8, text width=3.05cm, minimum height=1.25cm,
+      align=center, inner sep=3.5pt, font=\fontsize{6.7}{8.0}\selectfont
+    },
+    outbox/.style={
+      rectangle, rounded corners=2pt, draw=jqdark, line width=0.85pt,
+      fill=white, text width=2.35cm, minimum height=0.95cm,
+      align=center, inner sep=3.5pt, font=\fontsize{6.7}{8.0}\selectfont
+    },
+    arr/.style={-{Stealth[length=2.0mm]}, line width=0.95pt, color=jqblue}
+  ]
+    \node[branch] (q) {
+      \textcolor{jqblue}{\textbf{\texttt{quat\_cooae}}} (4-ch CNN IRMAE)\\
+      $q_{\text{copr}}(t)\!\in\!S^3$, $z\!=\!128$ ($4\!\times\!32$), 361k
+    };
+    \node[branch, above=0.14cm of q] (coo) {
+      \textcolor{jqblue}{\textbf{\texttt{COOAE3}}} (10-ch CNN IRMAE)\\
+      5 co-orb.\ $\ell\!=\!2$ modes, $z\!=\!500$ ($10\!\times\!50$), 1.57M
+    };
+    \node[branch, below=0.14cm of q] (orb) {
+      \textcolor{jqblue}{\textbf{\texttt{orbphase\_irmae}}} (MLP IRMAE)\\
+      $\phi_{\text{orb}}(t)$ [rad], $z\!=\!96$, 3.63M
+    };
+    \node[rot, right=0.72cm of q] (rot) {
+      \textbf{Wigner-$D$ Rotation}
+    };
+    \node[outbox, right=0.62cm of rot] (out) {
+      \textbf{Inertial $h_{22}(t)$}\\
+      Med: $4.47\!\times\!10^{-7}$\\
+      Max: $1.66\!\times\!10^{-5}$
+    };
+    \draw[arr] (coo.east) -- ++(0.3,0) |- ([yshift=0.28cm]rot.west);
+    \draw[arr] (q.east) -- (rot.west);
+    \draw[arr] (orb.east) -- ++(0.3,0) |- ([yshift=-0.28cm]rot.west);
+    \draw[arr] (rot.east) -- (out.west);
+  \end{tikzpicture}
+  \end{center}
+
+  \note{%
+    \setbeamerfont{itemize/enumerate body}{size=\fontsize{6.8}{8.2}\selectfont}%
+    \fontsize{6.8}{8.2}\selectfont
+    \setlength{\parskip}{2pt}%
+    For the AESur7dq8 proof of concept, I autoencoded the slowly varying co-orbital quantities instead of the inertial $(2,2)$ mode itself. Their outputs recombine through a differentiable Wigner-$D$ rotation.
+
+    \begin{itemize}\setlength\itemsep{1pt}
+      \item \textbf{\texttt{COOAE3} (\texttt{cooAE\_l2modes\_3}):} 10-channel (Re/Im) 1D dilated Conv/Upsample IRMAE for the 5 co-orbital $\ell=2$ modes ($m=-2,\dots,+2$), with latent $z=500$ ($10\times 50$; empirical $z$ rank is 198 above $10^{-3}$ and 300 above $10^{-4}$) and 1.57M params (566k CNN + 1.00M linear).  With ground-truth $q_{\text{copr}}$ and $\phi_{\text{orb}}$, it gets median $8.20\times 10^{-8}$, P99 $1.05\times 10^{-6}$, and max $3.04\times 10^{-6}$.
+      \item \textbf{\texttt{quat\_cooae} (\texttt{quat\_cooae\_1}):} Smaller 4-channel 1D dilated Conv/Upsample IRMAE for $q_{\text{copr}}(t)$, projecting outputs onto the unit sphere $S^3$ ($z=128$, $4\times 32$, 361k params). This run trains on the exact inertial loss $\log(\mathcal{M}_{\text{exact}} + 10^{-11}) + 10\,L_1(q)$. Tested alone, it gets median $5.78\times 10^{-8}$, P99 $8.35\times 10^{-7}$, and max $3.77\times 10^{-6}$.
+      \item \textbf{\texttt{orbphase\_irmae} (\texttt{orbphase\_irmae\_1}):} Narrow MLP IRMAE ($2048\to 512^{\times 3}\to 256^{\times 2}\to 96\to \mathrm{LM}^{\times 4}\to \mathrm{Dec}$, 3.63M params) for orbital phase $\phi_{\text{orb}}(t)$. It also uses the exact inertial loss $\log(\mathcal{M}_{\text{exact}} + 10^{-11}) + 10\,L_1(\phi_{\text{orb}})$ and compresses to 9 singular values above $10^{-3}$. Alone, its mismatch is median $2.28\times 10^{-7}$, P99 $3.53\times 10^{-6}$, and max $1.64\times 10^{-5}$.
+      \item \textbf{Combined test (\texttt{eval\_full\_orbital\_pipeline.py}):} With all three models predicting, the inertial $(2,2)$ mismatch is median $4.47\times 10^{-7}$, P90 $1.60\times 10^{-6}$, P95 $2.32\times 10^{-6}$, P99 $4.05\times 10^{-6}$, and max $1.66\times 10^{-5}$.
+      \item \textbf{Ablation:} Swapping $\phi_{\text{orb}}$ back to ground truth cuts the median mismatch by 65.7\% (to $1.53\times 10^{-7}$), compared to $-23.0\%$ for \texttt{COOAE3} and $-20.3\%$ for \texttt{quat\_cooae}. So \texttt{orbphase\_irmae} is the main thing to improve before adding parameter mappers and the remaining $\ell=2$ inertial modes.
+    \end{itemize}
+  }
+\end{frame}
+\begin{frame}{AESur7dq4: First Stage Results}
+  \includegraphics[width=1.05\linewidth]{figs/full_orbital_mismatch_2panel.pdf}
+  \note{So the result are promising to be even better than Purrer et al. I stress that this is just a proof of concept still, I patched some pre-made pieces altogether, especially for the reconstruction.}
 \end{frame}
 
 % ============================================================
@@ -545,7 +655,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    Both first two stage models do not learn some signals. To avoid having a finetuning on a wrong model we cut the q > 3.5 section.
   }
 \end{frame}
 
@@ -556,7 +666,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    As one can see the region with this issue has very clear borders in the parameter space. 
   }
 \end{frame}
 
@@ -567,7 +677,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    It seems that the network was too busy reproducing/learning high frequency feature that it forgot to reproduce lower frequencies features.  
   }
 \end{frame}
 
@@ -578,7 +688,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    Same here. The error is mainly from phase in the merger and post-merger region.
   }
 \end{frame}
 
@@ -589,7 +699,7 @@
   \end{center}
   \vspace{-0.25cm}
   \note{
-    % Add speaker notes for this slide here
+    Same here.
   }
 \end{frame}
 

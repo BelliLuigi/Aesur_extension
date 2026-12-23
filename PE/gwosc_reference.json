@@ -1,0 +1,545 @@
+{
+  "GW150914": {
+    "source": {
+      "catalog": "GWTC-2.1",
+      "zenodo_record": 6513631,
+      "zenodo_url": "https://zenodo.org/records/6513631",
+      "filename": "IGWN-GWTC2p1-v2-GW150914_095045_PEDataRelease_mixed_cosmo.h5",
+      "group": "C01:Mixed",
+      "available_groups": [
+        "C01:IMRPhenomXPHM",
+        "C01:Mixed",
+        "C01:SEOBNRv4PHM"
+      ],
+      "n_samples": 3337,
+      "ci_definition": "equal-tailed 90% CI [p50, p50-p05, p95-p50]"
+    },
+    "chirp_mass": [
+      30.68716,
+      1.614276,
+      1.797869
+    ],
+    "q_sur": [
+      1.142553,
+      0.126588,
+      0.373545
+    ],
+    "mass_ratio": [
+      0.875233,
+      0.215645,
+      0.109053
+    ],
+    "luminosity_distance": [
+      473.321329,
+      159.549799,
+      137.637655
+    ],
+    "chi_eff": [
+      -0.038322,
+      0.144349,
+      0.120217
+    ],
+    "chi_p": [
+      0.50545,
+      0.376093,
+      0.352506
+    ],
+    "total_mass": [
+      70.918106,
+      3.574126,
+      4.061735
+    ],
+    "per_group_spins": {
+      "C01:IMRPhenomXPHM": {
+        "n_samples": 147634,
+        "chi_eff": [
+          -0.05572,
+          0.152735,
+          0.113665
+        ],
+        "chi_p": [
+          0.509861,
+          0.396775,
+          0.376814
+        ]
+      },
+      "C01:Mixed": {
+        "n_samples": 3337,
+        "chi_eff": [
+          -0.038322,
+          0.144349,
+          0.120217
+        ],
+        "chi_p": [
+          0.50545,
+          0.376093,
+          0.352506
+        ]
+      },
+      "C01:SEOBNRv4PHM": {
+        "n_samples": 1642,
+        "chi_eff": [
+          -0.023415,
+          0.1137,
+          0.124156
+        ],
+        "chi_p": [
+          0.499544,
+          0.34657,
+          0.314244
+        ]
+      }
+    }
+  },
+  "GW190517_055101": {
+    "source": {
+      "catalog": "GWTC-2.1",
+      "zenodo_record": 6513631,
+      "zenodo_url": "https://zenodo.org/records/6513631",
+      "filename": "IGWN-GWTC2p1-v2-GW190517_055101_PEDataRelease_mixed_cosmo.h5",
+      "group": "C01:Mixed",
+      "available_groups": [
+        "C01:IMRPhenomXPHM",
+        "C01:Mixed",
+        "C01:SEOBNRv4PHM"
+      ],
+      "n_samples": 15688,
+      "ci_definition": "equal-tailed 90% CI [p50, p50-p05, p95-p50]"
+    },
+    "chirp_mass": [
+      35.720499,
+      5.573629,
+      4.260948
+    ],
+    "q_sur": [
+      1.6166,
+      0.552536,
+      1.567185
+    ],
+    "mass_ratio": [
+      0.618582,
+      0.304491,
+      0.321211
+    ],
+    "luminosity_distance": [
+      1791.559259,
+      876.401369,
+      1754.690912
+    ],
+    "chi_eff": [
+      0.490952,
+      0.277627,
+      0.208037
+    ],
+    "chi_p": [
+      0.551808,
+      0.321404,
+      0.308685
+    ],
+    "total_mass": [
+      85.772671,
+      8.544588,
+      9.952205
+    ],
+    "per_group_spins": {
+      "C01:IMRPhenomXPHM": {
+        "n_samples": 61249,
+        "chi_eff": [
+          0.441687,
+          0.290399,
+          0.208107
+        ],
+        "chi_p": [
+          0.617954,
+          0.343451,
+          0.2714
+        ]
+      },
+      "C01:Mixed": {
+        "n_samples": 15688,
+        "chi_eff": [
+          0.490952,
+          0.277627,
+          0.208037
+        ],
+        "chi_p": [
+          0.551808,
+          0.321404,
+          0.308685
+        ]
+      },
+      "C01:SEOBNRv4PHM": {
+        "n_samples": 7408,
+        "chi_eff": [
+          0.545416,
+          0.184873,
+          0.195278
+        ],
+        "chi_p": [
+          0.474874,
+          0.282832,
+          0.2839
+        ]
+      }
+    }
+  },
+  "GW190519_153544": {
+    "source": {
+      "catalog": "GWTC-2.1",
+      "zenodo_record": 6513631,
+      "zenodo_url": "https://zenodo.org/records/6513631",
+      "filename": "IGWN-GWTC2p1-v2-GW190519_153544_PEDataRelease_mixed_cosmo.h5",
+      "group": "C01:Mixed",
+      "available_groups": [
+        "C01:IMRPhenomXPHM",
+        "C01:Mixed",
+        "C01:SEOBNRv4PHM"
+      ],
+      "n_samples": 11339,
+      "ci_definition": "equal-tailed 90% CI [p50, p50-p05, p95-p50]"
+    },
+    "chirp_mass": [
+      65.098906,
+      10.884199,
+      8.65514
+    ],
+    "q_sur": [
+      1.594278,
+      0.470129,
+      0.880117
+    ],
+    "mass_ratio": [
+      0.627243,
+      0.223104,
+      0.262318
+    ],
+    "luminosity_distance": [
+      2601.675676,
+      963.34603,
+      1723.829241
+    ],
+    "chi_eff": [
+      0.331092,
+      0.241472,
+      0.19617
+    ],
+    "chi_p": [
+      0.446844,
+      0.279135,
+      0.363229
+    ],
+    "total_mass": [
+      154.837014,
+      18.19011,
+      18.685374
+    ],
+    "per_group_spins": {
+      "C01:IMRPhenomXPHM": {
+        "n_samples": 42168,
+        "chi_eff": [
+          0.315294,
+          0.239584,
+          0.192744
+        ],
+        "chi_p": [
+          0.465162,
+          0.280155,
+          0.350568
+        ]
+      },
+      "C01:Mixed": {
+        "n_samples": 11339,
+        "chi_eff": [
+          0.331092,
+          0.241472,
+          0.19617
+        ],
+        "chi_p": [
+          0.446844,
+          0.279135,
+          0.363229
+        ]
+      },
+      "C01:SEOBNRv4PHM": {
+        "n_samples": 6204,
+        "chi_eff": [
+          0.347125,
+          0.23541,
+          0.198026
+        ],
+        "chi_p": [
+          0.433954,
+          0.280923,
+          0.353891
+        ]
+      }
+    }
+  },
+  "GW190929_012149": {
+    "source": {
+      "catalog": "GWTC-2.1",
+      "zenodo_record": 6513631,
+      "zenodo_url": "https://zenodo.org/records/6513631",
+      "filename": "IGWN-GWTC2p1-v2-GW190929_012149_PEDataRelease_mixed_cosmo.h5",
+      "group": "C01:Mixed",
+      "available_groups": [
+        "C01:IMRPhenomXPHM",
+        "C01:Mixed"
+      ],
+      "n_samples": 30673,
+      "ci_definition": "equal-tailed 90% CI [p50, p50-p05, p95-p50]"
+    },
+    "chirp_mass": [
+      55.512914,
+      14.030883,
+      15.137167
+    ],
+    "q_sur": [
+      2.478098,
+      1.126153,
+      2.429783
+    ],
+    "mass_ratio": [
+      0.403535,
+      0.199781,
+      0.33614
+    ],
+    "luminosity_distance": [
+      3125.436859,
+      1363.361999,
+      2526.641007
+    ],
+    "chi_eff": [
+      -0.032058,
+      0.278771,
+      0.232725
+    ],
+    "chi_p": [
+      0.314718,
+      0.245851,
+      0.505707
+    ],
+    "total_mass": [
+      143.985049,
+      19.25243,
+      31.224788
+    ],
+    "network_snr": [
+      9.727425,
+      0.575049,
+      0.416802
+    ],
+    "per_group_spins": {
+      "C01:IMRPhenomXPHM": {
+        "n_samples": 30749,
+        "chi_eff": [
+          -0.030583,
+          0.277948,
+          0.228797
+        ],
+        "chi_p": [
+          0.314837,
+          0.245034,
+          0.511267
+        ]
+      },
+      "C01:Mixed": {
+        "n_samples": 30673,
+        "chi_eff": [
+          -0.032058,
+          0.278771,
+          0.232725
+        ],
+        "chi_p": [
+          0.314718,
+          0.245851,
+          0.505707
+        ]
+      }
+    }
+  },
+  "GW191109_010717": {
+    "source": {
+      "catalog": "GWTC-3",
+      "zenodo_record": 8177023,
+      "zenodo_url": "https://zenodo.org/records/8177023",
+      "filename": "IGWN-GWTC3p0-v2-GW191109_010717_PEDataRelease_mixed_cosmo.h5",
+      "group": "C01:Mixed",
+      "available_groups": [
+        "C01:IMRPhenomXPHM",
+        "C01:Mixed",
+        "C01:SEOBNRv4PHM"
+      ],
+      "n_samples": 32415,
+      "ci_definition": "equal-tailed 90% CI [p50, p50-p05, p95-p50]"
+    },
+    "chirp_mass": [
+      60.115882,
+      9.307468,
+      9.800374
+    ],
+    "q_sur": [
+      1.36634,
+      0.307629,
+      0.65945
+    ],
+    "mass_ratio": [
+      0.731882,
+      0.238248,
+      0.212663
+    ],
+    "luminosity_distance": [
+      1294.3331,
+      649.045746,
+      1127.526098
+    ],
+    "chi_eff": [
+      -0.293,
+      0.308703,
+      0.417049
+    ],
+    "chi_p": [
+      0.627132,
+      0.37485,
+      0.286813
+    ],
+    "total_mass": [
+      140.433357,
+      16.713938,
+      21.323817
+    ],
+    "per_group_spins": {
+      "C01:IMRPhenomXPHM": {
+        "n_samples": 109061,
+        "chi_eff": [
+          -0.311214,
+          0.324732,
+          0.533336
+        ],
+        "chi_p": [
+          0.554843,
+          0.342425,
+          0.330361
+        ]
+      },
+      "C01:Mixed": {
+        "n_samples": 32415,
+        "chi_eff": [
+          -0.293,
+          0.308703,
+          0.417049
+        ],
+        "chi_p": [
+          0.627132,
+          0.37485,
+          0.286813
+        ]
+      },
+      "C01:SEOBNRv4PHM": {
+        "n_samples": 15153,
+        "chi_eff": [
+          -0.280928,
+          0.257578,
+          0.264461
+        ],
+        "chi_p": [
+          0.698643,
+          0.366263,
+          0.232066
+        ]
+      }
+    }
+  },
+  "GW200129_065458": {
+    "source": {
+      "catalog": "GWTC-3",
+      "zenodo_record": 8177023,
+      "zenodo_url": "https://zenodo.org/records/8177023",
+      "filename": "IGWN-GWTC3p0-v2-GW200129_065458_PEDataRelease_mixed_cosmo.h5",
+      "group": "C01:Mixed",
+      "available_groups": [
+        "C01:IMRPhenomXPHM",
+        "C01:Mixed",
+        "C01:SEOBNRv4PHM"
+      ],
+      "n_samples": 1993,
+      "ci_definition": "equal-tailed 90% CI [p50, p50-p05, p95-p50]"
+    },
+    "chirp_mass": [
+      32.063561,
+      2.637048,
+      1.780344
+    ],
+    "q_sur": [
+      1.171085,
+      0.147671,
+      1.071433
+    ],
+    "mass_ratio": [
+      0.853909,
+      0.407981,
+      0.123213
+    ],
+    "luminosity_distance": [
+      901.775394,
+      375.012532,
+      286.297446
+    ],
+    "chi_eff": [
+      0.112242,
+      0.157534,
+      0.113838
+    ],
+    "chi_p": [
+      0.520882,
+      0.368547,
+      0.417136
+    ],
+    "total_mass": [
+      74.606861,
+      3.825694,
+      4.452958
+    ],
+    "per_group_spins": {
+      "C01:IMRPhenomXPHM": {
+        "n_samples": 87429,
+        "chi_eff": [
+          0.107512,
+          0.186345,
+          0.137094
+        ],
+        "chi_p": [
+          0.759912,
+          0.434178,
+          0.198216
+        ]
+      },
+      "C01:Mixed": {
+        "n_samples": 1993,
+        "chi_eff": [
+          0.112242,
+          0.157534,
+          0.113838
+        ],
+        "chi_p": [
+          0.520882,
+          0.368547,
+          0.417136
+        ]
+      },
+      "C01:SEOBNRv4PHM": {
+        "n_samples": 1011,
+        "chi_eff": [
+          0.121208,
+          0.1182,
+          0.090439
+        ],
+        "chi_p": [
+          0.354223,
+          0.243819,
+          0.300792
+        ]
+      }
+    }
+  }
+}

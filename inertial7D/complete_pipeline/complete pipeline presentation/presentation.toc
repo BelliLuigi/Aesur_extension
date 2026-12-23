@@ -2,3 +2,4 @@
 \beamer@sectionintoc {2}{Stage 2: Mapper}{13}{0}{2}
 \beamer@sectionintoc {3}{Stage 3: SXS Fine-Tuning}{18}{0}{3}
 \beamer@sectionintoc {4}{Parameter Estimation}{33}{0}{4}
+\beamer@sectionintoc {5}{Future Work}{60}{0}{5}

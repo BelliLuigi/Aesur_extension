@@ -42,57 +42,28 @@ DISPLAY_NAMES = {
     "finetuned_sxs": "Finetuned SXS",
 }
 
-# Published GWTC-1 / GWTC-2.1 / GWTC-3 detector-frame medians and 90% CIs: (med, err_minus, err_plus)
-GWOSC_REFERENCE = {
-    "GW150914": {
-        "chirp_mass":          (31.0,  1.5,    1.5),
-        "q_sur":               (1.16,  0.14,   0.24),
-        "mass_ratio":          (0.86,  0.15,   0.12),
-        "luminosity_distance": (440.0, 170.0,  150.0),
-        "chi_eff":             (-0.01, 0.13,   0.12),
-        "chi_p":               (0.31,  0.24,   0.44),
-    },
-    "GW200129_065458": {
-        "chirp_mass":          (32.1,  1.5,    1.8),
-        "q_sur":               (1.27,  0.24,   0.58),
-        "mass_ratio":          (0.79,  0.25,   0.18),
-        "luminosity_distance": (890.0, 370.0,  260.0),
-        "chi_eff":             (0.11,  0.16,   0.11),
-        "chi_p":               (0.65,  0.35,   0.28),
-    },
-    "GW191109_010717": {
-        "chirp_mass":          (59.4,  8.5,    10.5),
-        "q_sur":               (1.37,  0.31,   0.67),
-        "mass_ratio":          (0.73,  0.24,   0.21),
-        "luminosity_distance": (1290.0, 650.0, 1130.0),
-        "chi_eff":             (-0.29, 0.31,   0.42),
-        "chi_p":               (0.63,  0.37,   0.30),
-    },
-    "GW190519_153544": {
-        "chirp_mass":          (64.5,  9.5,    9.5),
-        "q_sur":               (1.60,  0.45,   0.78),
-        "mass_ratio":          (0.62,  0.20,   0.25),
-        "luminosity_distance": (2530.0, 920.0, 1830.0),
-        "chi_eff":             (0.33,  0.24,   0.20),
-        "chi_p":               (0.45,  0.31,   0.38),
-    },
-    "GW190517_055101": {
-        "chirp_mass":          (35.6,  4.0,    4.5),
-        "q_sur":               (1.54,  0.43,   0.79),
-        "mass_ratio":          (0.65,  0.22,   0.25),
-        "luminosity_distance": (1860.0, 840.0, 1620.0),
-        "chi_eff":             (0.52,  0.19,   0.19),
-        "chi_p":               (0.49,  0.29,   0.32),
-    },
-    "GW190929_012149": {
-        "chirp_mass":          (53.5,  9.5,    14.0),
-        "q_sur":               (2.47,  0.95,   1.53),
-        "mass_ratio":          (0.40,  0.15,   0.26),
-        "luminosity_distance": (3100.0, 1300.0, 2500.0),
-        "chi_eff":             (-0.03, 0.28,   0.23),
-        "chi_p":               (0.41,  0.31,   0.42),
-    },
-}
+GWOSC_REF_JSON = os.path.join(PE_DIR, "gwosc_reference.json")
+
+
+def load_gwosc_reference(json_path: str = GWOSC_REF_JSON) -> dict:
+    """Load real GWTC-2.1 / GWTC-3 catalog medians & 90% CIs fetched by PE/fetch_gwosc_reference.py."""
+    if not os.path.exists(json_path):
+        raise FileNotFoundError(
+            f"Missing {json_path}. Run `.venv/bin/python PE/fetch_gwosc_reference.py` first."
+        )
+    with open(json_path, "r") as f:
+        raw = json.load(f)
+    keys = ("chirp_mass", "q_sur", "mass_ratio", "luminosity_distance", "chi_eff", "chi_p")
+    out = {}
+    for ev, entry in raw.items():
+        out[ev] = {k: tuple(float(v) for v in entry[k]) for k in keys if k in entry}
+        if "source" in entry:
+            out[ev]["_source"] = entry["source"]
+    return out
+
+
+# Real GWTC-2.1 / GWTC-3 posterior medians and equal-tailed 90% CIs (loaded from PE/gwosc_reference.json)
+GWOSC_REFERENCE = load_gwosc_reference() if os.path.exists(GWOSC_REF_JSON) else {}
 
 
 def ensure_derived_columns(df):
@@ -328,10 +299,11 @@ def plot_overlaid_corner(
                         alpha=0.82,
                         zorder=7,
                     )
+            cat_lbl = gwosc_ref.get("_source", {}).get("catalog", "GWTC")
             ref_handles.append(
                 plt.Line2D(
                     [0], [0], color="#1A1D21", lw=1.4, ls="--", marker="D",
-                    markersize=5.2, markeredgecolor="white", label="GWOSC median & 90% CI",
+                    markersize=5.2, markeredgecolor="white", label=f"{cat_lbl} median & 90% CI",
                 )
             )
         elif truths is not None:
@@ -565,7 +537,9 @@ def main():
         gwosc_ref = GWOSC_REFERENCE.get(event_name) if args.mode == "real" else None
 
         if gwosc_ref is not None:
-            ref_header = "GWOSC Catalog Reference (median, 90% CI)"
+            src = gwosc_ref.get("_source", {})
+            cat_label = src.get("catalog", "GWTC")
+            ref_header = f"{cat_label} Reference (median, 90% CI)"
             mc_m, mc_l, mc_h = gwosc_ref["chirp_mass"]
             q_m, q_l, q_h = gwosc_ref[q_col]
             dl_m, dl_l, dl_h = gwosc_ref["luminosity_distance"]
